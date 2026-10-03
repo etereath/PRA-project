@@ -37,6 +37,8 @@ from app.operations_web.rendering import html, render_template, static_text
 from app.operations_web.security import Response, internal_error_response
 from app.operations_web.supply import render_supply, supply_url
 from app.services.daily_supply import DailySupplyService
+from app.services.daily_closing import DailyClosingService
+from app.operations_web.closing import render_closing
 from app.services.product_mapping import normalize_mapping_text
 from app.services.authoritative_inventory import (
     InventoryApplicationService,
@@ -110,6 +112,7 @@ PROTECTED_ROUTES: dict[str, tuple[str, Capability]] = {
     "/database": ("数据库", Capability.VIEW_DATABASE),
     "/management": ("业务管理", Capability.MANAGE_BUSINESS),
     "/management/supply": ("供给与结余", Capability.MANAGE_BUSINESS),
+    "/management/closing": ("历史日结", Capability.MANAGE_BUSINESS),
     "/system": ("系统", Capability.VIEW_SYSTEM),
     "/system/notifications": ("通知通路", Capability.SYSTEM_ADMIN),
     "/system/data": ("数据与备份", Capability.SYSTEM_ADMIN),
@@ -233,6 +236,7 @@ class OperationsWebApplication:
                                clock=lambda: self.queries._now())
             if current_sales_expected_cadence is not None else None
         )
+        self.daily_closing = DailyClosingService(container.runtime_repository) if current_sales_expected_cadence is not None else None
         inventory_alerts = InventoryAlertService(container.runtime_repository)
         self.inventory_application = InventoryApplicationService(
             container.runtime_repository,
@@ -375,6 +379,11 @@ class OperationsWebApplication:
             if method != "POST":
                 return self._method_not_allowed("POST")
             return self._supply_revision(environ)
+
+        if path == "/management/closing/maintenance":
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._closing_maintenance(environ)
 
         if path == "/management/master-data/products":
             if method != "POST":
@@ -654,6 +663,16 @@ class OperationsWebApplication:
                     platform_name=self._first(query, "platform").strip(),
                 )
             )
+        elif path == "/management/closing":
+            if self.daily_closing is None or not self.daily_closing.configured():
+                return Response.text("404 Not Found", "历史日结后台尚未启用。")
+            try:
+                target = date.fromisoformat(self._first(query, "date")) if self._first(query, "date") else self.daily_closing.time_service().classify(self.queries._now()).platform_trade_date - timedelta(days=1)
+            except ValueError:
+                return Response.text("400 Bad Request", "请选择有效的历史交易日。")
+            content = render_closing(self.daily_closing.view(target), csrf_token=session.csrf_token,
+                can_maintain=self.container.authorization.allows(session.principal, Capability.SYSTEM_ADMIN),
+                receipt=self._control_message(query, "receipt", session.principal.subject))
         elif path == "/management/supply":
             if self.daily_supply is None:
                 return Response.text("404 Not Found", "供给管理尚未启用。")
@@ -881,6 +900,8 @@ class OperationsWebApplication:
                         error=error if isinstance(error, str) else '')
         if path == "/management" and self.daily_supply is not None:
             content = '<section class="panel"><a href="/management/supply">供给与结余：录入、修订与经营参考</a></section>' + content
+            if self.daily_closing.configured():
+                content = '<section class="panel"><a href="/management/closing">历史日结：状态、冻结明细与管理员维护</a></section>' + content
         drawer = render_notification_drawer(self.queries.notification_drawer())
         body = render_template(
             "page.html",
@@ -1036,6 +1057,26 @@ class OperationsWebApplication:
             "",
             headers=[("Location", location), ("Cache-Control", "no-store")],
         )
+
+    def _closing_maintenance(self, environ):
+        session, form, denied = self._management_write_context(environ,
+            route="/management/closing/maintenance", capability=Capability.SYSTEM_ADMIN)
+        if denied is not None:
+            return denied
+        if self.daily_closing is None:
+            return Response.text("404 Not Found", "历史日结尚未启用。")
+        try:
+            target = date.fromisoformat(self._first(form, "date"))
+            run = self.daily_closing.request_maintenance(session.principal, authorization=self.container.authorization,
+                target=target, reason=self._first(form, "reason"), idempotency_key=self._first(form, "idempotency_key"),
+                expected_source=self._first(form, "expected_source"), now=self.queries._now())
+        except ValueError as exc:
+            return Response.text("400 Bad Request", str(exc) + " 请返回原表单核对；冲突时刷新。")
+        except Exception:
+            LOGGER.exception("Closing maintenance handoff uncertain")
+            return Response.text("503 Service Unavailable", "暂时无法确认交接结果。请返回原表单，用相同提交编号重试。")
+        token = self.control_store.put(session.principal.subject, "已持久交接后台采集 " + run.run_id)
+        return Response.text("303 See Other", "", headers=[("Location", "/management/closing?date=" + target.isoformat() + "&receipt=" + quote(token, safe="")), ("Cache-Control", "no-store")])
 
     @staticmethod
     def _supply_group(raw):

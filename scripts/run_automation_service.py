@@ -256,6 +256,11 @@ def main(*, current_sales_reader=None, clock=None) -> int:
     from app.services.current_sales_recovery import current_sales_cadence_from_environment
 
     cadence = current_sales_cadence_from_environment()
+    closing_opt_in = os.environ.get("PRA_ENABLE_DAILY_CLOSING", "").strip()
+    if closing_opt_in not in {"", "0", "1"}:
+        raise ValueError("PRA_ENABLE_DAILY_CLOSING must be 0 or 1")
+    if closing_opt_in == "1" and cadence is None:
+        raise ValueError("Daily Closing requires the isolated current-sales cadence composition")
     if args.poll_seconds < 0.2:
         raise ValueError("--poll-seconds 必须不小于 0.2。")
     if args.lease_seconds < 1:
@@ -300,6 +305,11 @@ def main(*, current_sales_reader=None, clock=None) -> int:
                     f"v{LATEST_RUNTIME_SCHEMA_VERSION}。"
                 )
             repository = AutomationRepository(runtime_repository)
+            from app.services.current_sales_recovery import RECOVERY_JOB_ID, ORDER_JOB_ID
+            from app.services.daily_closing import CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID
+            if any(job.job_id in {RECOVERY_JOB_ID, ORDER_JOB_ID, CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID}
+                   for job in repository.list_jobs()):
+                raise RuntimeError("Isolated current-sales/Closing Runtime cannot load legacy settlement handlers")
             ensure_default_automation_jobs(
                 repository,
                 platform_name=args.platform_name,
@@ -568,7 +578,11 @@ def _run_current_sales_host(args, *, cadence, reader, clock=None) -> int:
                 for job in current_sales_recovery_jobs(enabled=True):
                     repository.upsert_job(job, now=clock())
             service = CurrentSalesRecoveryService(runtime, expected_cadence=cadence)
+            from app.services.daily_closing import DailyClosingService
+            if os.environ.get("PRA_ENABLE_DAILY_CLOSING", "").strip() == "1":
+                DailyClosingService(runtime).install_jobs(now=clock())
             service.configured_job()
+            closing_configured = DailyClosingService(runtime).configured()
             master_data = RuntimeMasterDataProvider(
                 runtime, configured_account_id=args.account_id,
                 products_workbook=args.products, platform_mappings_workbook=args.platform_mappings,
@@ -582,7 +596,7 @@ def _run_current_sales_host(args, *, cadence, reader, clock=None) -> int:
                 )
                 payload = {
                     "schema_version": "automation-heartbeat-1.0", "status": "RUNNING",
-                    "mode": "CURRENT_SALES_READ_ONLY", "service_instance_id": instance,
+                    "mode": "CURRENT_SALES_AND_CLOSING_READ_ONLY" if closing_configured else "CURRENT_SALES_READ_ONLY", "service_instance_id": instance,
                     "last_cycle_at": clock().isoformat(), "expected_cadence_seconds": cadence.total_seconds(),
                     "platform_write_handlers_registered": False,
                     "registered_job_types": ["FULL_MARKET_SCAN", "ORDER_SCAN"],

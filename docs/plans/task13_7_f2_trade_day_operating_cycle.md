@@ -1,7 +1,7 @@
 # Task 13.7-F2 — 完整交易日经营周期
 
 Issue：#63；上游 F1 #62 / PR #65；强制收尾 F3 #64。
-规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`。状态：PARTIAL IMPLEMENTATION / SUPPLY TARGETED PASS；Closing 与整包验收未完成。
+规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`。状态：OFFLINE CHAIN IMPLEMENTED / TARGETED PASS；真实采集与整包验收未完成。
 
 ## 1. 交付原则
 
@@ -88,6 +88,8 @@ F2 不裁决唯一 physical/accounting event，不把 Closing、累计销量、S
 
 ## 11. 首批实现与定向证据（2026-10-04）
 
+后续施工说明：Closing 不能直接调用旧 order runtime 的 Settlement/InventorySales 回调，否则会由历史采集改写实物库存；也不能仅以页面内存记住“成功”，否则重启会再次重扫。新增一个职责有限的日结协调服务，复用现有 FULL_MARKET_SCAN 父 Run / ORDER_SCAN 子 Run、lease/UI gate、Importer、不可变来源、Run 事件和 Review/Outbox。两个明确日结 Job 与 F1 共用唯一 Automation 宿主/进程锁，不增加表、Schema、daemon 或 Queue。成功来源指针、采集开始标记和维护 actor/reason 均保存在既有事件中；正常失败至多两个持久 attempt，通知由这些终态 Run 重建。历史维护通过有 SYSTEM_ADMIN 权限的管理入口持久交接新的只读采集，绑定旧来源版本；复核只能在合格新证据落地后收口，普通“通过”不能把缺失历史伪装成成功。
+
 - 真实入口：启用与 F1 相同的明确 cadence 后，`/management` 链接至 `/management/supply`。GET 展示日期、品种等级单位、当前各阶段、历史、F1 来源/as-of/质量及参考量；POST `/management/supply/revisions` 复用 Session、MANAGE_BUSINESS、CSRF，持久化后 PRG。默认未启用模式为 404。页面不会提交平台操作。
 - 同阶段事务内 CAS，主体＋提交编号幂等；同编号不同内容拒绝。提交已落库但响应丢失时返回“不确定”，原表单相同编号可恢复回执。供应修订不可 UPDATE/DELETE；数量 null 是有原因的显式撤销，零是有效数量；结余复核和日期校验在服务端执行。
 - 隔离 WSGI 旅程通过实际订单 Adapter/Importer 和 F1 查询，验证 Carryover40 / Forecast120 / Harvest115 / Packaged113 与销量20组合为140→135→133；晚到 Forecast999 不覆盖 Packaged；后续独立订单批次确认销量35后参考为118。重启不重复累计，库存 authority/ledger 各表保持不变。
@@ -97,3 +99,27 @@ F2 不裁决唯一 physical/accounting event，不把 Closing、累计销量、S
 新增测试对应此前未覆盖的真实风险：阶段相加/覆盖错误、两名管理者并发丢失更新、响应丢失重复修订、错误日期或单位造数，以及新复购字段破坏旧证据 hash。复用现有订单采集/导入、Web 登录/WSGI、商品工作簿 fixture，没有新增测试框架。四文件范围为 `test_daily_supply.py`、`test_runtime_schema_v20.py`、`test_order_purchase_sequence.py` 和直接依赖 `test_order_observation.py`（不重跑纯 identity 函数测试）。首轮 Supply 五项因 fixture 未配置 mapping 工作簿失败，补齐真实配置并统一名称归一化后各复跑一次通过；字段扩展后追加批次18 passed / 2 failed，修复旧 Schema 禁用字段检查和 snapshot 无序集合断言后两项各复跑一次通过。当前20个不同定向用例有通过证据；累计 pytest 约33秒，未跑完整回归、全仓检查或 CI。
 
 边界：此批完成供给链与订单字段离线通路，**不是 F2 整包完成**。19:00 Closing 的成功锁定、一次重试、S2 Review、管理员历史维护及其实际后台接线尚待实现，不能拿既有 Settlement 代替；已定位旧 `build_order_read_only_handlers()` 会调用 Settlement/InventorySales，后续新 Closing 必须排除该回调。完整跨日合成旅程、真实 UIA 页面字段/日期范围、浏览器视觉验收及 F3 authority cutover 仍未验证或未实施。完整验收所需扩大验证遵循 AGENTS 授权门禁；本批定向结果不替代完整 Gate。没有部署、生产迁移、通知发送、实机或平台写。
+
+## 12. 独立 Closing 与同 Runtime 跨日链（2026-10-04）
+
+本节为供给首批本地提交 `f0c2604` 后的最新增量，第11节“尚待实现”保留其当时的证据边界。已完成日结协调、后台接线、受保护管理入口及与真实 F1/Supply 的隔离跨日组合；仍不是实机或完整 Gate 结论。
+
+### 实际入口与责任
+
+- `DailyClosingService` 复用现有父子 Run、UI gate、lease、Order Adapter/Importer 和 Run 事件。19:00 使用平台 TimePolicy 时区确定目标 D，Run 属于 D+1，采集绑定冻结 D；20:00 不换日。成功事件记录 batch/hash/观测时间/数量/金额/复购序号缺失数，并锁定正常自动重扫。
+- 两次自动 attempt 使用确定的持久请求键。首败留下可重建的报告并交一次重试；第二次失败创建 Closing S2 Review＋Outbox，停止自动重试，不升级实时 Health。普通日结失败不影响 F1 新日观察，暂停共用 F1 只读宿主则保留全部待办并在日结页说明恢复入口。
+- 读取前的 STARTED 事件在 live claim 事务中落地。重启有已导入批次则校验并复用；只有 STARTED、没有结果时该 attempt 以中断失败结束，不偷偷重读。导入成功但本地日结发布失败时，第二 attempt 复用第一批合格来源而不再次采集。成功指针与 Review 收口同事务，未发送的复核催办沿既有 Outbox helper 撤销；已进入不确定投递的历史不被猜测改写。
+- `/management` → `/management/closing` 提供历史状态、冻结订单明细和修订来源；POST `/management/closing/maintenance` 要求 SYSTEM_ADMIN、Session/CSRF、理由、提交编号、目标日期和预期旧来源。HTTP 仅持久交接，后台单次只读采集；维护失败不自动循环，成功保留旧来源并以新来源收口复核。采集前和发布时核验旧来源，幂等并发提交恢复同一 Run。普通 Review 批准或单击 token 不能替代历史证据；通知引导登录维护页。
+- 原 `run_automation_service`、进程锁和 heartbeat 承载 F1/F2。隔离配置 `PRA_ENABLE_DAILY_CLOSING=1` 是显式安装两个日结 Job 的入口，需要同时配置 F1 cadence 和注入合格本地 Reader；两个新 Job 在同一事务安装，不覆盖既有启停状态。之后调度以持久 Job 配置为准，移除安装变量不撤销已交接责任。旧 Settlement composition 拒绝加载已配置 F1/F2 的 Runtime；新模式也拒绝混入旧 Job。没有新 daemon/Queue/Schema，也没有影刀 transport、旧 Settlement、InventorySales 或销售计划回调。
+
+### 定向验证
+
+新增测试覆盖此前没有证据的生产风险：历史成功后重复采集、崩溃/ACK 丢失导致重读、历史失败污染实时健康、第二次失败后无人接管，以及管理员维护重复交接和错误覆盖旧来源。沿用原订单 fixture、Importer、Automation、Web 登录/WSGI 和工作簿 fixture，实际调用 F1 查询，不复制 Commitment 算法。
+
+本轮四文件内20个不同用例有通过证据：`test_daily_closing.py` 12项；F1 Recovery 两项；F1 Host 一项；Supply 五项。日结首轮8项在 fixture setup 阶段因 Job schedule_expression 为空报错，改为既有 MANUAL_ONLY/CHILD_ONLY 合同的 `-` 后，8项各复跑一次通过。后续新增宿主/暂停、跨日 Supply、并发交接与相应整改的直接验证通过；累计 pytest 约119秒，未超过四文件或两分钟预算，未跑完整回归/全仓检查/CI。
+
+明确断言包括：18:30 只有新日观察，19:00 锁定旧日，20:00 新日不变；重启只采一次；两败后 S2、F1仍S0；不完整历史不成为零；ACK/本地发布中断复用来源；通知存储故障后可从 Run 补投；有权限登录表单→持久维护→后台新来源→Review收口/未发送催办撤销；同一 Runtime 内 Carryover40、Forecast120、Harvest115、Packaged113 与新日 Commitment20 得140→135→133，20:00 Commitment35 得118，旧日来源和库存表均不变。
+
+### 仍未取得的证据
+
+没有实际 UIA Reader/冻结页面/purchase_sequence/date-reset 的新现场证据，没有浏览器视觉验收，也未运行完整跨日故障矩阵或完整回归；完整 Gate 仍待相应授权和证据。stock CLI 缺少合格 Reader 时仍在打开 Runtime 前拒绝，不以 fixture 宣称真实采集可用。F3 统一 authority cutover 与 S3 强制退役继续必做；当前没有 push、部署、生产迁移、真实通知或平台写。

@@ -406,7 +406,11 @@ class CurrentSalesRecoveryService:
                 raise ValueError(
                     "current sales recovery jobs require explicit isolated configuration"
                 )
-        if any(job_id not in {RECOVERY_JOB_ID, ORDER_JOB_ID} for job_id in jobs):
+        from app.services.daily_closing import DailyClosingService, CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID
+        allowed = {RECOVERY_JOB_ID, ORDER_JOB_ID}
+        if DailyClosingService(self.runtime).configured():
+            allowed.update({CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID})
+        if any(job_id not in allowed for job_id in jobs):
             raise ValueError(
                 "other automation jobs require F3 composition cutover first"
             )
@@ -460,6 +464,11 @@ class CurrentSalesRecoveryService:
         notification_errors = self._sync_health_safely(
             now=clock(), channel=notification_channel
         )
+        from app.services.daily_closing import DailyClosingService, CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID
+        closing_service = DailyClosingService(self.runtime)
+        closing_enabled = closing_service.configured()
+        if closing_enabled:
+            notification_errors += closing_service.tick(now=clock(), notification_channel=notification_channel)
         if not job.enabled:
             return AutomationCycleResult(
                 AutomationScheduleResult(),
@@ -506,12 +515,24 @@ class CurrentSalesRecoveryService:
                     },
                 )
 
+        parent_handler = FullMarketScanOrderDispatchHandler(child_job_id=ORDER_JOB_ID)
+        if closing_enabled:
+            closing_dispatch, closing_read = closing_service.handlers(reader=reader, mappings_provider=mappings_provider, clock=clock)
+            current_read = read_order
+            current_dispatch = parent_handler
+
+            def combined_parent(run, context):
+                return (closing_dispatch if run.job_id == CLOSING_JOB_ID else current_dispatch)(run, context)
+
+            def combined_order(run, context):
+                return (closing_read if run.job_id == CLOSING_ORDER_JOB_ID else current_read)(run, context)
+
+            parent_handler = combined_parent
+            read_order = combined_order
         cycle = AutomationService(
             self.automation,
             handlers={
-                FULL_MARKET_SCAN: FullMarketScanOrderDispatchHandler(
-                    child_job_id=ORDER_JOB_ID
-                ),
+                FULL_MARKET_SCAN: parent_handler,
                 ORDER_SCAN: read_order,
             },
             clock=clock,
@@ -522,6 +543,8 @@ class CurrentSalesRecoveryService:
         notification_errors += self._sync_health_safely(
             now=clock(), channel=notification_channel
         )
+        if closing_enabled:
+            notification_errors += closing_service.tick(now=clock(), notification_channel=notification_channel)
         return replace(
             cycle, errors=cycle.errors + tuple(dict.fromkeys(notification_errors))
         )

@@ -123,8 +123,10 @@ stock CLI 的 F1 模式仍因缺少已合格 UIA Reader 而在打开 Runtime 前
 
 ## Task 13.7-F2 开工与首条供给链（2026-10-04）
 
-用户明确开始 F2，今日无实机数据。F1 上述本地工作已固定为 `9b95ea1ca8d187d86e0207b21a18b052a58af5cf`，整合至独立 F2 worktree / `codex/task13-7-f2-trade-day-operating-cycle`；没有推送或生产切换。F2 当前为 **PARTIAL IMPLEMENTATION / SUPPLY TARGETED PASS**。
+用户明确开始 F2，今日无实机数据。F1 上述本地工作已固定为 `9b95ea1ca8d187d86e0207b21a18b052a58af5cf`，整合至独立 F2 worktree / `codex/task13-7-f2-trade-day-operating-cycle`；没有推送或生产切换。供给首批本地提交为 `f0c2604`；随后继续完成下述 Closing 增量。F2 当前为 **OFFLINE CHAIN IMPLEMENTED / TARGETED PASS**。
 
 已实现原 Operations Web 内有权限/CSRF 保护的 Supply 与 Carryover 录入、修订、撤销和历史，直接消费真实 F1 查询；v20 增加不可变供给修订表与可空正整数 purchase_sequence，沿用原迁移事务和订单证据链，旧 hash 不回填重写。隔离实际订单导入→登录表单→持久修订→经营参考140→135→133→118、重启/重复/并发/不确定回执恢复及库存表不变已有证据。四个测试文件内20个不同定向用例通过，失败与一次复跑记录、代码边界见 [F2 计划第11节](plans/task13_7_f2_trade_day_operating_cycle.md#11-首批实现与定向证据2026-10-04)。没有完整回归或 CI。
 
-下一实现责任为本会话继续补齐独立 Closing 后台链：19:00 历史采集、成功锁定、一次重试、S2 Review 与管理员维护；已确认旧订单 composition 的 Settlement/InventorySales 回调不适用于新 Closing。真实 purchase_sequence/UIA 冻结期证据、完整跨日旅程与强制 F3/S3 退役仍未完成。此次没有启用生产 Web/Automation、迁移真实 Runtime、发送通知或执行平台写，不能视为 F2 整包验收通过。
+随后已完成独立 Closing 后台链：19:00 历史采集、成功锁定、首败报告/一次重试、两败 S2 Review，以及有 SYSTEM_ADMIN/CSRF 保护的管理员历史维护入口。复用同一 Automation 宿主/进程锁、父子 Run/lease/UI gate、Importer、事件与 Review/Outbox；读取前持久标记，中断先复用已导入证据，不重新挂旧 Settlement/InventorySales。新旧 composition 相互拒绝混用。维护新来源、历史指针和复核收口有事务/预期旧版本保护，未发送催办随收口撤销，不能用普通批准替代证据。
+
+Closing 本轮四文件内20个不同定向用例通过，含同 Runtime 的 18:30 新日观察→19:00 历史锁定→供给实际表单→20:00 新日销量更新→参考118，历史和库存不变；setup 失败修复与一次复跑、119秒预算及未验证项见 [F2 计划第12节](plans/task13_7_f2_trade_day_operating_cycle.md#12-独立-closing-与同-runtime-跨日链2026-10-04)。此结果不是完整 Gate。真实 purchase_sequence/UIA 冻结期/日期重置、合格 Reader、浏览器视觉验收、完整矩阵和强制 F3/S3 退役仍待后续证据/施工。没有启用生产 Web/Automation、迁移真实 Runtime、发送真实通知、推送或执行平台写，不能视为 F2 整包实机验收通过。
