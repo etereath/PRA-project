@@ -35,6 +35,9 @@ from app.operations_web.presenters import (
 from app.operations_web.queries import OperationsQueryService
 from app.operations_web.rendering import html, render_template, static_text
 from app.operations_web.security import Response, internal_error_response
+from app.operations_web.supply import render_supply, supply_url
+from app.services.daily_supply import DailySupplyService
+from app.services.product_mapping import normalize_mapping_text
 from app.services.authoritative_inventory import (
     InventoryApplicationService,
     InventoryAuthorityError,
@@ -106,6 +109,7 @@ PROTECTED_ROUTES: dict[str, tuple[str, Capability]] = {
     "/today": ("今日", Capability.VIEW_TODAY),
     "/database": ("数据库", Capability.VIEW_DATABASE),
     "/management": ("业务管理", Capability.MANAGE_BUSINESS),
+    "/management/supply": ("供给与结余", Capability.MANAGE_BUSINESS),
     "/system": ("系统", Capability.VIEW_SYSTEM),
     "/system/notifications": ("通知通路", Capability.SYSTEM_ADMIN),
     "/system/data": ("数据与备份", Capability.SYSTEM_ADMIN),
@@ -221,6 +225,12 @@ class OperationsWebApplication:
         )
         self.current_sales_recovery = (
             CurrentSalesRecoveryService(container.runtime_repository, expected_cadence=current_sales_expected_cadence)
+            if current_sales_expected_cadence is not None else None
+        )
+        self.daily_supply = (
+            DailySupplyService(container.runtime_repository, authorization=container.authorization,
+                               master_data=self.master_data, expected_cadence=current_sales_expected_cadence,
+                               clock=lambda: self.queries._now())
             if current_sales_expected_cadence is not None else None
         )
         inventory_alerts = InventoryAlertService(container.runtime_repository)
@@ -360,6 +370,11 @@ class OperationsWebApplication:
             if method != "POST":
                 return self._method_not_allowed("POST")
             return self._inventory_adjustment(environ)
+
+        if path == "/management/supply/revisions":
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._supply_revision(environ)
 
         if path == "/management/master-data/products":
             if method != "POST":
@@ -639,6 +654,27 @@ class OperationsWebApplication:
                     platform_name=self._first(query, "platform").strip(),
                 )
             )
+        elif path == "/management/supply":
+            if self.daily_supply is None:
+                return Response.text("404 Not Found", "供给管理尚未启用。")
+            groups = self.daily_supply.groups()
+            if not groups:
+                return Response.text("409 Conflict", "请先维护商品的品种、等级与单位。")
+            try:
+                fact_date = date.fromisoformat(self._first(query, "date")) if self._first(query, "date") else self.daily_supply.trade_date()
+                group = self._supply_group(self._first(query, "group")) if self._first(query, "group") else groups[0]
+                if group not in groups:
+                    raise ValueError("请选择当前商品资料中的品种、等级与单位。")
+                before = int(self._first(query, "before")) if self._first(query, "before") else None
+                if before is not None and not 0 < before < 2**63:
+                    raise ValueError("历史页码无效。")
+            except (ValueError, TypeError):
+                return Response.text("400 Bad Request", "日期、商品分组或历史页码无效，请返回供给管理重新选择。")
+            content = render_supply(
+                self.daily_supply.view(fact_date=fact_date, variety=group[0], grade=group[1], unit=group[2], before_sequence=before),
+                groups=groups, csrf_token=session.csrf_token,
+                receipt=self._control_message(query, "receipt", session.principal.subject),
+            )
         elif path == "/management":
             subject = session.principal.subject
             task_preview_token = self._first(query, "task_preview")
@@ -843,6 +879,8 @@ class OperationsWebApplication:
                         subject=session.principal.subject,
                         can_handle=self.container.authorization.allows(session.principal, Capability.HANDLE_REVIEW),
                         error=error if isinstance(error, str) else '')
+        if path == "/management" and self.daily_supply is not None:
+            content = '<section class="panel"><a href="/management/supply">供给与结余：录入、修订与经营参考</a></section>' + content
         drawer = render_notification_drawer(self.queries.notification_drawer())
         body = render_template(
             "page.html",
@@ -998,6 +1036,45 @@ class OperationsWebApplication:
             "",
             headers=[("Location", location), ("Cache-Control", "no-store")],
         )
+
+    @staticmethod
+    def _supply_group(raw):
+        value = json.loads(raw)
+        if not isinstance(value, list) or len(value) != 3 or not all(isinstance(item, str) and item for item in value):
+            raise ValueError("商品分组无效。")
+        return tuple(normalize_mapping_text(item) for item in value)
+
+    def _supply_revision(self, environ) -> Response:
+        session, form, denied = self._management_write_context(
+            environ, route="/management/supply/revisions", capability=Capability.MANAGE_BUSINESS,
+        )
+        if denied is not None:
+            return denied
+        if self.daily_supply is None:
+            return Response.text("404 Not Found", "供给管理尚未启用。")
+        try:
+            fact_date = date.fromisoformat(self._first(form, "date"))
+            group = self._supply_group(self._first(form, "group"))
+            operation = self._first(form, "operation")
+            if operation not in {"save", "withdraw"}:
+                raise ValueError("请选择保存或撤销。")
+            quantity = None if operation == "withdraw" else int(self._first(form, "quantity"))
+            row = self.daily_supply.revise(
+                session.principal, fact_date=fact_date, variety=group[0], grade=group[1], unit=group[2],
+                stage=self._first(form, "stage"), quantity=quantity,
+                expected_previous_id=self._first(form, "expected_previous_id"),
+                reason=self._first(form, "reason"), idempotency_key=self._first(form, "idempotency_key"),
+                carryover_confirmed=self._first(form, "carryover_confirmed") == "true",
+            )
+        except (ValueError, TypeError) as exc:
+            return Response.text("400 Bad Request", "提交未被接受。" + str(exc) + " 请返回原页面核对，冲突时刷新最新记录。")
+        except Exception:
+            LOGGER.exception("Supply revision result uncertain")
+            return Response.text("503 Service Unavailable", "暂时无法确认保存结果。请返回原表单，用相同提交编号重试，勿重新创建修订。")
+        token = self.control_store.put(session.principal.subject, "已保存修订 " + row["revision_id"])
+        return Response.text("303 See Other", "", headers=[
+            ("Location", supply_url(fact_date, group, receipt=token)), ("Cache-Control", "no-store"),
+        ])
 
     def _master_data_product_write(self, environ) -> Response:
         session, form, denied = self._management_write_context(

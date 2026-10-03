@@ -508,6 +508,7 @@ def _qualify_order_batch(
             order_qty=row["order_qty"],
             order_transaction_amount=Decimal(row["order_transaction_amount"]),
             observed_at=_timestamp(row["observed_at"]),
+            purchase_sequence=row["purchase_sequence"],
         )
         for row in rows
     )

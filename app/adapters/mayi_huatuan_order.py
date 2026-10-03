@@ -51,6 +51,7 @@ ROW_FIELDS = frozenset(
         "order_qty",
         "order_transaction_amount",
         "observed_at",
+        "purchase_sequence",
     }
 )
 
@@ -72,6 +73,7 @@ class MayiHuatuanOrderPageRow:
     order_qty: str | int
     order_transaction_amount: str | int | Decimal
     observed_at: datetime
+    purchase_sequence: str | int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +473,7 @@ def page_capture_from_json(
                 platform_product_name=product_name,
                 grade=grade,
                 order_qty=raw.get("order_qty", ""),
+                purchase_sequence=raw.get("purchase_sequence"),
                 order_transaction_amount=raw.get(
                     "order_transaction_amount",
                     "",
@@ -557,7 +560,21 @@ def _parse_row(
         order_qty=qty,
         order_transaction_amount=amount,
         observed_at=observed_at,
+        purchase_sequence=_parse_purchase_sequence(row.purchase_sequence),
     )
+
+
+def _parse_purchase_sequence(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        match = re.fullmatch(r"第\s*([0-9]+)\s*次购买", value.strip())
+        if match is None:
+            raise OrderObservationError("purchase_sequence must be visible 第 N 次购买 text or a positive integer")
+        value = int(match.group(1))
+    if type(value) is not int or not 0 < value < 2**63:
+        raise OrderObservationError("purchase_sequence must be a positive integer or missing")
+    return value
 
 
 def _parse_platform_local_datetime(value: object) -> datetime:

@@ -52,6 +52,7 @@ class OrderObservationInput:
     order_qty: int
     order_transaction_amount: Decimal
     observed_at: datetime
+    purchase_sequence: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,7 @@ class ImportedOrderObservation:
     seller_operation_date: date
     seller_phase: SellerPhase
     raw_observation_sha256: str
+    purchase_sequence: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,8 +276,8 @@ class OrderObservationImporter:
                 internal_sku, mapping_status, mapping_version,
                 order_qty, order_transaction_amount, observed_at,
                 seller_operation_date, seller_phase,
-                raw_observation_sha256
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                raw_observation_sha256, purchase_sequence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 item.observation_item_id,
@@ -297,6 +299,7 @@ class OrderObservationImporter:
                 item.seller_operation_date.isoformat(),
                 item.seller_phase.value,
                 item.raw_observation_sha256,
+                item.purchase_sequence,
             ),
         )
 
@@ -357,6 +360,7 @@ class OrderObservationImporter:
                     "order_transaction_amount"
                 ],
                 observed_at=raw["observed_at"],
+                purchase_sequence=raw["purchase_sequence"],
             )
             item_id = _stable_id(
                 "ORDER-ITEM",
@@ -390,6 +394,7 @@ class OrderObservationImporter:
                     ),
                     seller_phase=operational.seller_phase,
                     raw_observation_sha256=raw_sha256,
+                    purchase_sequence=raw["purchase_sequence"],
                 )
             )
         return tuple(imported)
@@ -636,6 +641,7 @@ def canonical_order_items(
             "order_qty": item.order_qty,
             "order_transaction_amount": item.order_transaction_amount,
             "observed_at": _as_utc(item.observed_at, "observed_at"),
+            "purchase_sequence": item.purchase_sequence,
         }
         for item in batch.items
     ]
@@ -647,6 +653,7 @@ def canonical_order_items(
             item["order_qty"],
             _decimal_text(item["order_transaction_amount"]),
             item["observed_at"].timestamp(),
+            item["purchase_sequence"] if item["purchase_sequence"] is not None else -1,
         )
     )
     return tuple(items)
@@ -686,6 +693,7 @@ def raw_observation_sha256(
     order_qty: int,
     order_transaction_amount: Decimal,
     observed_at: datetime,
+    purchase_sequence: int | None = None,
 ) -> str:
     payload = {
         "raw_observation_version": RAW_ORDER_OBSERVATION_VERSION,
@@ -705,6 +713,8 @@ def raw_observation_sha256(
             _as_utc(observed_at, "observed_at")
         ),
     }
+    if purchase_sequence is not None:
+        payload["purchase_sequence"] = purchase_sequence
     return _sha256_payload(payload)
 
 
@@ -744,6 +754,7 @@ def order_batch_content_sha256(
                     item["order_transaction_amount"]
                 ),
                 "observed_at": _datetime_text(item["observed_at"]),
+                **({"purchase_sequence": item["purchase_sequence"]} if item.get("purchase_sequence") is not None else {}),
             }
             for item in source_items
         ],
@@ -775,6 +786,8 @@ def _normalize_order_input(
     if isinstance(item.order_qty, bool) or int(item.order_qty) <= 0:
         raise OrderObservationError("order_qty must be a positive integer")
     amount = _decimal(item.order_transaction_amount)
+    if item.purchase_sequence is not None and (type(item.purchase_sequence) is not int or not 0 < item.purchase_sequence < 2**63):
+        raise OrderObservationError("purchase_sequence must be a positive integer or missing")
     return OrderObservationInput(
         order_created_at=created_at,
         platform_product_name=product_name,
@@ -782,6 +795,7 @@ def _normalize_order_input(
         order_qty=int(item.order_qty),
         order_transaction_amount=amount,
         observed_at=observed_at,
+        purchase_sequence=item.purchase_sequence,
     )
 
 
@@ -950,6 +964,7 @@ def _item_from_row(row: sqlite3.Row) -> ImportedOrderObservation:
         ),
         seller_phase=SellerPhase(str(row["seller_phase"])),
         raw_observation_sha256=str(row["raw_observation_sha256"]),
+        purchase_sequence=row["purchase_sequence"],
     )
 
 

@@ -120,3 +120,11 @@ F1 [PR #65](https://github.com/etereath/PRA-project/pull/65) 在本会话开始�
 随后连续完成统一显式 cadence 环境配置、Queue/Web/Automation 宿主接线、正常观察到期采集，以及 Incident/Outbox 的持久交接与中断补投。复用现有两个读取/恢复 Job、Run/事件、进程锁、heartbeat 和通知服务；普通采集与主动 Recovery 分开判定，通知故障不阻断校准。初次四个失败揭示状态转换事件的通知解包遗漏，修正后各复跑一次通过；三文件内 31 个不同定向用例有通过证据，目标编码、AST、Ruff 和 diff 检查通过，详情及批次记录见 [F1 计划第 14 节](plans/task13_7_f1_current_operating_sales_state.md#14-连续离线施工宿主正常采集与-incidentoutbox2026-10-04)。没有发出真实通知或运行生产宿主。
 
 stock CLI 的 F1 模式仍因缺少已合格 UIA Reader 而在打开 Runtime 前拒绝；真实 Reader/冻结期输入资格与导入、涉及历史变化的 SKU 归属、实际 fallback 仍有实机或输入证据依赖。宿主/通知代码及隔离链完成不等于生产部署或整包业务验收。未启动实际 Web 服务或做浏览器视觉验收。当前未提交推送、部署、改生产 Runtime、切换业务 authority 或写平台；F1 整包验收未完成，下一实现责任仍在本会话。
+
+## Task 13.7-F2 开工与首条供给链（2026-10-04）
+
+用户明确开始 F2，今日无实机数据。F1 上述本地工作已固定为 `9b95ea1ca8d187d86e0207b21a18b052a58af5cf`，整合至独立 F2 worktree / `codex/task13-7-f2-trade-day-operating-cycle`；没有推送或生产切换。F2 当前为 **PARTIAL IMPLEMENTATION / SUPPLY TARGETED PASS**。
+
+已实现原 Operations Web 内有权限/CSRF 保护的 Supply 与 Carryover 录入、修订、撤销和历史，直接消费真实 F1 查询；v20 增加不可变供给修订表与可空正整数 purchase_sequence，沿用原迁移事务和订单证据链，旧 hash 不回填重写。隔离实际订单导入→登录表单→持久修订→经营参考140→135→133→118、重启/重复/并发/不确定回执恢复及库存表不变已有证据。四个测试文件内20个不同定向用例通过，失败与一次复跑记录、代码边界见 [F2 计划第11节](plans/task13_7_f2_trade_day_operating_cycle.md#11-首批实现与定向证据2026-10-04)。没有完整回归或 CI。
+
+下一实现责任为本会话继续补齐独立 Closing 后台链：19:00 历史采集、成功锁定、一次重试、S2 Review 与管理员维护；已确认旧订单 composition 的 Settlement/InventorySales 回调不适用于新 Closing。真实 purchase_sequence/UIA 冻结期证据、完整跨日旅程与强制 F3/S3 退役仍未完成。此次没有启用生产 Web/Automation、迁移真实 Runtime、发送通知或执行平台写，不能视为 F2 整包验收通过。
