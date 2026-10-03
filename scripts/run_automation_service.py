@@ -246,13 +246,16 @@ def automation_service_lock_path(runtime_db: Path) -> Path:
     return resolved.parent / f".automation-service-{digest}.lock"
 
 
-def main() -> int:
+def main(*, current_sales_reader=None, clock=None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, OSError):
         pass
     args = build_parser().parse_args()
+    from app.services.current_sales_recovery import current_sales_cadence_from_environment
+
+    cadence = current_sales_cadence_from_environment()
     if args.poll_seconds < 0.2:
         raise ValueError("--poll-seconds 必须不小于 0.2。")
     if args.lease_seconds < 1:
@@ -269,6 +272,9 @@ def main() -> int:
         raise ValueError(
             "--enable-release-backup 要求同时提供 --release-wheel 和 --backup-dir。"
         )
+
+    if cadence is not None:
+        return _run_current_sales_host(args, cadence=cadence, reader=current_sales_reader, clock=clock)
 
     heartbeat = AutomationHeartbeatStore(args.heartbeat)
     lock_path = automation_service_lock_path(args.runtime_db)
@@ -519,6 +525,89 @@ def main() -> int:
             json.dumps(failure_payload, ensure_ascii=False, sort_keys=True),
             flush=True,
         )
+        return 2
+
+
+def _run_current_sales_host(args, *, cadence, reader, clock=None) -> int:
+    """Isolated F1 composition under the existing Automation process lock.
+
+    A qualified reader is supplied by the trusted local composition, never by an
+    HTTP payload or an arbitrary module path. Until the UIA reader is qualified,
+    the stock CLI refuses this mode before opening or modifying Runtime.
+    """
+    from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
+    from app.services.current_sales_recovery import (
+        CurrentSalesRecoveryService, current_sales_recovery_jobs,
+    )
+    from app.services.runtime_master_data import RuntimeMasterDataProvider
+
+    if reader is None or not callable(getattr(reader, "read_orders_read_only", None)):
+        raise ValueError("F1 requires a qualified read-only reader from the local composition")
+    if args.platform_name != MAYI_HUATUAN_PLATFORM or any((
+        args.enable_order_read_only, args.enable_listing_read_only,
+        args.enable_incident_monitoring, args.enable_worker_recovery, args.enable_release_backup,
+    )):
+        raise ValueError("F1 current sales cannot mix legacy Automation handlers")
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    instance = f"current-sales-{uuid4().hex}"
+    heartbeat = AutomationHeartbeatStore(args.heartbeat)
+    acquired = False
+    try:
+        with ProcessFileLock(automation_service_lock_path(args.runtime_db)):
+            acquired = True
+            runtime = SQLiteRuntimeRepository(
+                args.runtime_db,
+                connection_config=SQLiteConnectionConfig.from_environment(purpose="background"),
+            )
+            runtime.init_schema()
+            schema = runtime.check_schema_health()
+            if not schema.ok or schema.actual_version != LATEST_RUNTIME_SCHEMA_VERSION:
+                raise RuntimeError("F1 requires a healthy current Runtime schema")
+            repository = AutomationRepository(runtime)
+            if not repository.list_jobs():
+                for job in current_sales_recovery_jobs(enabled=True):
+                    repository.upsert_job(job, now=clock())
+            service = CurrentSalesRecoveryService(runtime, expected_cadence=cadence)
+            service.configured_job()
+            master_data = RuntimeMasterDataProvider(
+                runtime, configured_account_id=args.account_id,
+                products_workbook=args.products, platform_mappings_workbook=args.platform_mappings,
+            )
+            while True:
+                cycle = service.run_cycle(
+                    reader=reader, mappings_provider=lambda: master_data.snapshot().mappings,
+                    clock=clock, owner_token=instance,
+                    regular_observation=True,
+                    notification_channel=os.environ.get("DEFAULT_NOTIFICATION_CHANNEL", "feishu"),
+                )
+                payload = {
+                    "schema_version": "automation-heartbeat-1.0", "status": "RUNNING",
+                    "mode": "CURRENT_SALES_READ_ONLY", "service_instance_id": instance,
+                    "last_cycle_at": clock().isoformat(), "expected_cadence_seconds": cadence.total_seconds(),
+                    "platform_write_handlers_registered": False,
+                    "registered_job_types": ["FULL_MARKET_SCAN", "ORDER_SCAN"],
+                    "completed_run_count": len(cycle.completed_run_ids),
+                    "blocked_reason": cycle.blocked_reason, "errors": list(cycle.errors),
+                }
+                heartbeat.write(payload)
+                print(json.dumps(payload, ensure_ascii=False, sort_keys=True), flush=True)
+                if args.once:
+                    heartbeat.write({**payload, "status": "STOPPED", "reason": "ONCE_COMPLETED"})
+                    return 0
+                time.sleep(args.poll_seconds)
+    except KeyboardInterrupt:
+        if acquired:
+            heartbeat.write({"status": "STOPPED", "mode": "CURRENT_SALES_READ_ONLY",
+                             "reason": "KEYBOARD_INTERRUPT", "stopped_at": clock().isoformat()})
+        return 0
+    except Exception as exc:
+        # Do not replace the running owner's heartbeat if lock acquisition failed.
+        failure = {"status": "FAILED", "mode": "CURRENT_SALES_READ_ONLY",
+                   "service_instance_id": instance, "stopped_at": clock().isoformat(),
+                   "error_code": "CURRENT_SALES_HOST_FAILED", "error_type": type(exc).__name__}
+        if acquired:
+            heartbeat.write(failure)
+        print(json.dumps(failure, ensure_ascii=False, sort_keys=True), flush=True)
         return 2
 
 

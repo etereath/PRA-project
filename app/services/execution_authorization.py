@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -79,6 +79,8 @@ class ExecutionPreparation:
     idempotency_key: str
     payload_digest: str
     already_applied: bool = False
+    observation_health_level: str = ""
+    observation_confirmation: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +99,7 @@ class _StoredPreparation:
     public: ExecutionPreparation
     payload: dict[str, object]
     state: str = "PREPARED"
+    observation_guard: dict[str, str] = field(default_factory=dict)
 
 
 class ExecutionAuthorizationApplicationService:
@@ -115,6 +118,7 @@ class ExecutionAuthorizationApplicationService:
         execution_profile: str,
         configured_account_id: str = "",
         master_data_provider: RuntimeMasterDataProvider | None = None,
+        current_sales_expected_cadence: timedelta | None = None,
         clock=None,
         runner_factory: Callable[[Path], object] = ShadowBotFileQueueRunner,
         v4_prepare=prepare_task_commit_batch,
@@ -141,6 +145,12 @@ class ExecutionAuthorizationApplicationService:
         self.applet_uri = str(applet_uri or "").strip()
         self.execution_profile = profile
         self.clock = clock or utc_now
+        if (
+            current_sales_expected_cadence is not None
+            and current_sales_expected_cadence <= timedelta(0)
+        ):
+            raise ValueError("current sales cadence must be positive")
+        self.current_sales_expected_cadence = current_sales_expected_cadence
         self.runner_factory = runner_factory
         self.v4_prepare = v4_prepare
         self.v4_build = v4_build
@@ -187,6 +197,12 @@ class ExecutionAuthorizationApplicationService:
 
         facts = self._revalidate(task_ids, current, allow_already_applied=True)
         already_applied = self._qualified_target_observations(facts) is not None
+        observation_guard = {} if already_applied else self._observation_guard(facts, current)
+        if (
+            observation_guard.get("confirmation") == "ADMIN_OVERRIDE"
+            and not self.authorization.allows(authenticated_principal, Capability.SYSTEM_ADMIN)
+        ):
+            raise ExecutionAuthorizationForbidden("观察健康 S3：仅管理员可显式覆盖风险增加门禁。")
         action_type = TaskActionType(str(facts["action_type"]))
         batch_id = (
             _local_completion_id(authenticated_principal.subject, key, task_ids)
@@ -225,6 +241,7 @@ class ExecutionAuthorizationApplicationService:
             batch_id=batch_id,
             authorization_identity=_authorization_identity(facts, expires_at),
             already_applied=already_applied,
+            observation_guard=observation_guard,
         )
         payload_digest = _sha256_json(digest_payload)
         confirmation_digest = payload_digest
@@ -240,6 +257,8 @@ class ExecutionAuthorizationApplicationService:
             idempotency_key=key,
             payload_digest=payload_digest,
             already_applied=already_applied,
+            observation_health_level=str(observation_guard.get("level", "")),
+            observation_confirmation=str(observation_guard.get("confirmation", "")),
         )
         with self._lock:
             self._purge(current)
@@ -250,6 +269,7 @@ class ExecutionAuthorizationApplicationService:
             self._preparations[confirmation_digest] = _StoredPreparation(
                 public=public,
                 payload=dict(payload),
+                observation_guard=observation_guard,
             )
             self._idempotency[semantic_key] = confirmation_digest
         return public
@@ -262,6 +282,7 @@ class ExecutionAuthorizationApplicationService:
         idempotency_key: str,
         *,
         now: datetime | None = None,
+        observation_confirmed: bool = False,
     ) -> ExecutionSubmissionResult:
         self._require_capability(authenticated_principal)
         current = _aware_utc(now or self.clock())
@@ -312,6 +333,15 @@ class ExecutionAuthorizationApplicationService:
             action_type = public.action_type
             if str(facts["action_type"]) != action_type.value:
                 raise ExecutionAuthorizationConflict("任务动作在确认前发生变化。")
+            if not already_applied:
+                self.check_observation_authorization(stored.observation_guard, facts, current)
+                mode = stored.observation_guard.get("confirmation", "")
+                if mode and observation_confirmed is not True:
+                    raise ExecutionAuthorizationForbidden("请阅读观察健康提示并显式勾选额外确认。")
+                if mode == "ADMIN_OVERRIDE" and not self.authorization.allows(
+                    authenticated_principal, Capability.SYSTEM_ADMIN
+                ):
+                    raise ExecutionAuthorizationForbidden("观察健康 S3 覆盖需要管理员权限。")
             latest_digest_payload = _confirmation_payload(
                 principal_subject=authenticated_principal.subject,
                 idempotency_key=key,
@@ -321,6 +351,7 @@ class ExecutionAuthorizationApplicationService:
                     public.expires_at,
                 ),
                 already_applied=already_applied,
+                observation_guard=stored.observation_guard,
             )
             if _sha256_json(latest_digest_payload) != public.payload_digest:
                 raise ExecutionAuthorizationConflict(
@@ -381,6 +412,7 @@ class ExecutionAuthorizationApplicationService:
                     ),
                     'manifest': latest_payload,
                     'context': self.continuation_context(),
+                    'observation_guard': stored.observation_guard,
                 }
                 self.continuations.accept(envelope, now=current)
                 with self._lock:
@@ -400,6 +432,7 @@ class ExecutionAuthorizationApplicationService:
                 action_type=action_type,
                 idempotency_key=key,
                 changed_at=current,
+                observation_guard=stored.observation_guard,
             )
             development_confirmation = self.execution_profile == "development"
             confirmed_by = (
@@ -504,6 +537,7 @@ class ExecutionAuthorizationApplicationService:
         action_type: TaskActionType,
         idempotency_key: str,
         changed_at: datetime,
+        observation_guard: dict[str, str] | None = None,
     ) -> None:
         histories: list[TaskStatusHistory] = []
         for task_id in task_ids:
@@ -527,6 +561,7 @@ class ExecutionAuthorizationApplicationService:
                         "execution_profile": self.execution_profile,
                         "idempotency_key_sha256": _sha256_json(idempotency_key),
                         "authorization_contract_version": CONTRACT_VERSION,
+                        "observation_guard": observation_guard or {},
                     },
                 )
             )
@@ -542,6 +577,79 @@ class ExecutionAuthorizationApplicationService:
             'queue_root': str(self.queue_root.resolve()),
             'applet_uri_sha256': digest_json(self.applet_uri),
         }
+
+    def _observation_guard(self, facts, current: datetime) -> dict[str, str]:
+        """Scope-specific current evidence; never an additional write authority.
+
+        Owner decision: price increases and SET_OFFLINE reduce risk; price
+        decreases and SET_ONLINE increase it. Mixed batches use the higher risk.
+        """
+        if self.current_sales_expected_cadence is None:
+            return {}
+        from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
+        from app.services.current_sales_recovery import CurrentSalesRecoveryService
+
+        if facts["platform_name"] != MAYI_HUATUAN_PLATFORM:
+            return {}
+        service = CurrentSalesRecoveryService(
+            self.runtime, expected_cadence=self.current_sales_expected_cadence
+        )
+        state = service.current(now=current)
+        health = service.health(state, now=current)
+        reducing = facts["action_type"] == TaskActionType.SET_OFFLINE.value or (
+            facts["action_type"] == TaskActionType.UPDATE_PRICE.value
+            and bool(facts["items"])
+            and all(
+                _optional_decimal(item["target_price"]) is not None
+                and _optional_decimal(item["expected_old_price"]) is not None
+                and Decimal(item["target_price"]) > Decimal(item["expected_old_price"])
+                for item in facts["items"]
+            )
+        )
+        if health.level not in {"S0", "S1", "S2", "S3", "S4"}:
+            raise ExecutionAuthorizationConflict("当前观察健康不可用，请重新读取。")
+        if health.level == "S4" and not reducing:
+            raise ExecutionAuthorizationConflict("观察健康 S4：平台恢复已确认失败，禁止增加风险。")
+        mode = ""
+        if reducing and health.level in {"S3", "S4"}:
+            mode = "RISK_REDUCTION"
+        elif not reducing and health.level == "S3":
+            mode = "ADMIN_OVERRIDE"
+        elif not reducing and health.level == "S2":
+            mode = "FALLBACK_CONFIRMATION"
+        selected = state.selected
+        return {
+            "version": "f1-v1",
+            "expected_cadence_seconds": str(self.current_sales_expected_cadence.total_seconds()),
+            "platform_name": state.scope.platform_name,
+            "platform_trade_date": state.scope.platform_trade_date.isoformat(),
+            "level": health.level,
+            "confirmation": mode,
+            "risk": "REDUCING" if reducing else "INCREASING",
+            "recovery_run_id": health.recovery_run_id,
+            "source_ref": selected.source_ref if selected else "",
+            "source_sha256": selected.content_sha256 if selected else "",
+        }
+
+    def check_observation_authorization(self, granted, facts, current: datetime) -> None:
+        """Recheck before new publication, never gate tracking or RECONCILE."""
+        latest = self._observation_guard(facts, current)
+        if not latest and not granted:
+            return
+        if not latest or not granted or any(
+            latest[key] != granted.get(key)
+            for key in (
+                "version", "platform_name", "platform_trade_date", "risk",
+                "expected_cadence_seconds",
+            )
+        ):
+            raise ExecutionAuthorizationConflict("观察来源或交易日已变化，请重新预览并确认。")
+        required = {
+            "": 0, "FALLBACK_CONFIRMATION": 1,
+            "RISK_REDUCTION": 1, "ADMIN_OVERRIDE": 2,
+        }
+        if required[latest["confirmation"]] > required.get(granted.get("confirmation"), -1):
+            raise ExecutionAuthorizationConflict("观察健康已恶化，请重新预览并确认。")
 
     def _prepare_v4(
         self,
@@ -1238,6 +1346,7 @@ def _confirmation_payload(
     batch_id: str,
     authorization_identity: dict[str, object],
     already_applied: bool,
+    observation_guard: dict[str, str] | None = None,
 ) -> dict[str, object]:
     return {
         "contract_version": CONTRACT_VERSION,
@@ -1248,6 +1357,7 @@ def _confirmation_payload(
             "CLOSE_ALREADY_APPLIED" if already_applied else "EXECUTE"
         ),
         "authorization_identity": authorization_identity,
+        **({"observation_guard": observation_guard} if observation_guard else {}),
     }
 
 

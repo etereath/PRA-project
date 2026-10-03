@@ -1,6 +1,6 @@
 # PRA 当前阶段与验证状态
 
-角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-03。
+角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-04。
 
 PR [#47](https://github.com/etereath/PRA-project/pull/47)、RM0 交付 PR [#49](https://github.com/etereath/PRA-project/pull/49)、收口 PR [#50](https://github.com/etereath/PRA-project/pull/50)、Authority Contract PR [#52](https://github.com/etereath/PRA-project/pull/52)、Runtime Product/Mapping Authority PR [#53](https://github.com/etereath/PRA-project/pull/53) 与开发资源治理 PR [#56](https://github.com/etereath/PRA-project/pull/56) 均已合并。2026-09-09 PR #54 已同步 current `main@0b1135787ac33c3c6c96531f874924418924bb8a` 并开始 Task 13.7-2C。Task 13.7-1 Implementation Review = **PASS**，P1-47-01、P2-47-01、P2-47-02 均 **CLOSED**。代码和 RM0 记录已进入 main；RM1-A 真实 READ_ONLY 已通过。RM1-B 首次授权在提交前以 `OLD_PRICE_PARSE_FAILED / NOT_STARTED` 失败，相关列表筛选、Web 责任表达及固定价格新鲜度门禁已经修复；2026-09-08 负责人重新授权后，`AISHA-B-60-Z` 已通过唯一一次真实提交由 `10.80` 调整为 `10.30`，写后独立回读、Importer、Archive、锁释放及持久 continuation 收口均为 **VERIFIED**。
 
@@ -98,3 +98,25 @@ PR #55 已同步 `main@9da3392`，实现 2D-01 / 2D-02：三种人工销售决�
 没有新增持久字段、状态、表或 Service，没有修改 v5/Worker/Queue 协议、Schema 或实物库存账本实现。未执行全量回归、部署、Runtime cutover 或真实平台/Exposure 写；新实现 CI 必须绑定实际提交，不引用 #55 的 CI 作为证明。EXP-01～07 对应路径及验证边界见[3A 计划](plans/task13_7_3a_exposure_semantics.md#11-实现与定向验证交接2026-10-03)；即时 Head/CI 以 PR 为准。
 
 P2-61-01：首版 `27f243e11e7e7ab062b56a508ce9530be7580a84` 已推送，[Core CI #37098257178](https://github.com/etereath/PRA-project/actions/runs/37098257178) Windows SUCCESS、Linux FAILURE。Linux 的三个 Exposure 参数错误导入依赖 `msvcrt` 的 Windows Worker，不能记为 Exposure 业务失败或“尚待验证”。本轮改用公共 `validate_listing_action_request()`，并将两个被复用夹具模块的 Worker 导入移入其专项测试，消除直接及间接依赖；生产代码、Worker 和协议不变。Windows 上显式禁止 Worker 导入的三个参数 **3 passed（4.01 秒）**，两个 Worker 专项测试 **2 passed（1.59 秒）**；目标文件 Ruff、UTF-8 与 diff 检查通过。当前为整改完成、待复核及新 Head Linux CI，不将本地模拟导入边界等同于真实 Linux 通过，也未主动重跑旧 Head CI。
+
+## Task 13.7-F1 无影刀 UIA 探索（2026-10-03）
+
+F1 [PR #65](https://github.com/etereath/PRA-project/pull/65) 在本会话开始，基线 `99d8ed7` 包含已合并 #61 的 `main@aaa9349`；上节 #61 待复核叙述为此前交接状态。后续按 F1 当前销售经营态、F2 完整交易日周期、F3 统一切换及强制 S3 退役推进，普通技术构件不单独设停工验收点。
+
+当前为 **PARTIAL IMPLEMENTATION / HOST & INCIDENT TARGETED PASS**。用户授权本次不用影刀，改用 URI 启动、已保存凭据登录及 UIA 只读探索；这些交互已走通。用户确认冻结期来源为“首页 → 明日备货”。18:00 前已读到该页标题/字段和空态，以及今日供应、商品汇总、订单的允许业务字段；不能据此宣告冻结期 Provider、可信零或 IG-07 完成。
+
+本会话实施者在 18:00 后冻结窗口继续核验日期归属、非空行/单位、完整性、重置与订单接管；该现场依赖保留，没有创建后台等待任务。原始经营观察仅保存在 Git 外本地取证文件，范围及 SHA-256 见 [F1 计划第 8 节](plans/task13_7_f1_current_operating_sales_state.md#8-首次无影刀-uia-探索2026-10-03asiashanghai)。
+
+用户随后要求继续开发其他部分。本地新增只读 `CurrentSalesQueryService`，复用订单 Importer/不可变表/摘要/TimePolicy，已打通临时 Runtime 正式导入→品种等级当前查询→OperationsQueryService 消费→重启/重放；来源接管不累加、1:N 保留聚合、失败不补零也不续鲜。不新增表或 Schema，不调用旧 Settlement/库存扣减。分批定向验证累计 **16 个用例有通过证据**，首轮/追加夹具失败及每项一次复跑记录见 [F1 计划第 9 节](plans/task13_7_f1_current_operating_sales_state.md#9-首批独立开发订单事实到当前查询2026-10-03)。目标文件 Ruff、UTF-8 与 diff 检查通过；未跑完整回归或 CI。
+
+后续补齐订单导入→单一快照平台总量/品种等级→现有“今日”与质量页→HTTP/HTML。两个页面通过同一显式 cadence 注入启用新查询，默认启动入口仍为旧读源；其他消费者和完整 authority cutover 不在本批。缺失不补零、过期不续鲜、冲突不推算，总量相同但明细冲突也不显示合格总量。首轮 **15 passed / 7 failed**，修正 renderer 旧说明和夹具后七项各复跑一次 **7 passed**；最后默认页面三个直接回归 **3 passed**。本批 22 个不同定向用例有通过证据，未做全量回归/CI；数据库摘要不变、未创建 Queue，详情见 [F1 计划第 10 节](plans/task13_7_f1_current_operating_sales_state.md#10-订单来源到-web-的隔离接线2026-10-03)。
+
+最新增量为订单 Provider 健康与只读恢复的隔离链：复用 Automation Job/Run/link/event/lease，从 S3 持久交接到正式订单 Adapter/Importer 与同源 Web；暂停、UI 占用、重启、并发去重、ACK 后失败及跨日排队已有定向证据。仅明确平台级恢复失败才 S4；普通超时与 SKU 故障不升级 S4。人工重试绑定上一恢复 Run，不自动循环重试。该 composition 拒绝其他 Job 混用，没有新表/状态机、影刀 transport、旧结算/库存回调或平台写。四文件内共 24 个不同定向用例有通过证据；一次 HTTP 失败暴露质量页隐藏处理说明，修复后仅复跑一次。接口、批次结果和边界见 [F1 计划第 11 节](plans/task13_7_f1_current_operating_sales_state.md#11-订单-provider-健康与只读恢复2026-10-03)。
+
+随后完成现有管理页的恢复/重试表单和受保护 POST，沿用登录、管理权限、CSRF/PRG，绑定页面交易日/前序并记录请求主体；HTTP 只持久交接，不执行采集。真实 WSGI 隔离旅程已走通失败→人工重试→后台成功→三页 S0。SKU 投影支持可证明的稳定映射子集：DB 权威须在累计时段开始前生效，此后无相关变更，完整有效期范围唯一对应同一 SKU 且单位一致；日内变化、1:N、缺口或证明不足时保留聚合和缺失归属。复用现有权威、摘要和不可变事件，没有新历史表。四文件内 47 个定向用例通过，Ruff、UTF-8/AST 与 diff 检查通过；接口与证据见 [F1 计划第 12 节](plans/task13_7_f1_current_operating_sales_state.md#12-恢复管理入口与有证据的-sku-投影2026-10-03)。
+
+2026-10-04 按用户“除实机外继续推进”完成隔离启用下的写授权健康门禁，并按负责人裁决将涨价归为风险降低、降价归为风险增加。正式预览/提交及 Coordinator 首次投递前均重新检查；S2 额外确认、S3 管理员覆盖、S4 风险增加阻止，涨价/下架保留既有额外确认入口，零写收口与已发布链的追踪/唯一对账继续。健康证据与确认方式复用摘要、不可变 envelope 和 Task 审计，未新增表或状态机。四个测试文件内 29 个不同定向用例通过，默认路径直接回归、目标 Ruff、UTF-8/AST/diff 检查通过；详细边界见 [F1 计划第 13 节](plans/task13_7_f1_current_operating_sales_state.md#13-写授权的观察健康门禁2026-10-04)。
+
+随后连续完成统一显式 cadence 环境配置、Queue/Web/Automation 宿主接线、正常观察到期采集，以及 Incident/Outbox 的持久交接与中断补投。复用现有两个读取/恢复 Job、Run/事件、进程锁、heartbeat 和通知服务；普通采集与主动 Recovery 分开判定，通知故障不阻断校准。初次四个失败揭示状态转换事件的通知解包遗漏，修正后各复跑一次通过；三文件内 31 个不同定向用例有通过证据，目标编码、AST、Ruff 和 diff 检查通过，详情及批次记录见 [F1 计划第 14 节](plans/task13_7_f1_current_operating_sales_state.md#14-连续离线施工宿主正常采集与-incidentoutbox2026-10-04)。没有发出真实通知或运行生产宿主。
+
+stock CLI 的 F1 模式仍因缺少已合格 UIA Reader 而在打开 Runtime 前拒绝；真实 Reader/冻结期输入资格与导入、涉及历史变化的 SKU 归属、实际 fallback 仍有实机或输入证据依赖。宿主/通知代码及隔离链完成不等于生产部署或整包业务验收。未启动实际 Web 服务或做浏览器视觉验收。当前未提交推送、部署、改生产 Runtime、切换业务 authority 或写平台；F1 整包验收未完成，下一实现责任仍在本会话。

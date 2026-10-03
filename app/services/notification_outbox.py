@@ -87,6 +87,7 @@ NOTIFICATION_TYPE_TITLES = {
     "incident_task_unknown": "处置结果待确认",
     "inventory_low": "库存偏低",
     "inventory_recovered": "库存已恢复",
+    "current_sales_health": "当前销量观察状态变化",
 }
 
 

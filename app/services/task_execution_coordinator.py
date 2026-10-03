@@ -151,6 +151,12 @@ class TaskExecutionCoordinator:
         # target-satisfied decisions never create a continuation.
         if envelope.get('resolution_only'):
             return self._note(batch_id, 'RECONFIRM', now, close=True)
+        try:
+            self.service.check_observation_authorization(
+                envelope.get('observation_guard', {}), facts, now
+            )
+        except ExecutionAuthorizationConflict:
+            return self._note(batch_id, 'RECONFIRM', now, close=True)
         authorization_identity = envelope.get('authorization_identity')
         decision_changed = (
             _authorization_identity(
