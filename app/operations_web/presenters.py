@@ -91,6 +91,13 @@ def _automation_schedule_label(job) -> str:
 
 
 def render_today(model: TodayReadModel) -> str:
+    current_sales = model.products.dataset == "freshness"
+    product_note = (
+        "当前交易日累计销量、来源与观察时间"
+        if current_sales else "今日销量、成交均价、销售额与数据库库存"
+    )
+    product_link = "/database/quality" if current_sales else "/database/sales-analysis"
+    product_link_label = "查看质量与新鲜度" if current_sales else "查看销售分析"
     metrics = "".join(
         f"""
         <article class="metric state-{html(item.state.value)}">
@@ -126,7 +133,7 @@ def render_today(model: TodayReadModel) -> str:
     {render_state(model.state)}
     <section class="metric-grid">{metrics}</section>
     <section class="panel">
-      <header class="panel-header"><div><h2>品种销售与库存</h2><p>今日销量、成交均价、销售额与数据库库存</p></div><a href="/database/sales-analysis">查看销售分析</a></header>
+      <header class="panel-header"><div><h2>{html(model.products.title)}</h2><p>{html(product_note)}</p></div><a href="{html(product_link)}">{html(product_link_label)}</a></header>
       {render_table(model.products)}
     </section>
     <div class="two-column">
@@ -275,6 +282,23 @@ def render_management(
         receipt=automation_receipt,
         error=automation_error,
     )
+    recovery_controls = ""
+    recovery = model.current_sales_recovery
+    if recovery is not None:
+        recovery_form = ""
+        if recovery.can_request:
+            recovery_form = f"""
+            <form method="post" action="/management/automation/current-sales-recovery">
+              <input type="hidden" name="csrf_token" value="{html(csrf_token)}">
+              <input type="hidden" name="trade_date" value="{html(recovery.trade_date)}">
+              <input type="hidden" name="retry_of_run_id" value="{html(recovery.previous_run_id)}">
+              <button type="submit">{'重试只读恢复' if recovery.previous_run_id else '请求只读恢复'}</button>
+            </form>"""
+        recovery_controls = (
+            '<section class="panel" id="current-sales-recovery"><h2>当前销量只读恢复</h2>'
+            '<p>请求交给后台采集，恢复状态会在今日和质量页更新。</p>'
+            + render_state(recovery.state) + recovery_form + '</section>'
+        )
     master_data_controls = _render_master_data_controls(
         csrf_token=csrf_token,
         state=master_data_state,
@@ -292,6 +316,7 @@ def render_management(
     </section>
     <nav class="section-tabs" aria-label="业务管理分页"><a class="active" href="#tasks">创建任务</a><a href="#reviews">人工复核</a><a href="#automation">自动化方案</a></nav>
     {task_controls}
+    {recovery_controls}
     {master_data_controls}
     <section class="panel"><header class="panel-header"><div><h2>人工库存调整</h2><p>输入本次增加或减少的数量，并记录来源和原因</p></div></header><div class="form-shell">{render_state(model.inventory_state)}{inventory_error}{receipt}{inventory_form}</div></section>
     <section class="panel" id="tasks"><header class="panel-header"><div><h2>当前任务</h2><p>选择待执行任务并再次确认后，才会发送到平台</p></div></header>{execution_controls}{render_table(model.pending_tasks)}</section>
@@ -832,12 +857,26 @@ def _render_execution_controls(
         )
         action_label = '平台观察已满足目标，无需改价；仅确认结束本次决定' if preparation.already_applied else _manual_action_label(preparation.action_type)
         button_label = '确认结束本次决定' if preparation.already_applied else '确认并发送执行'
+        health_confirmation = ""
+        if preparation.observation_health_level:
+            health_confirmation = f'<p>当前观察健康：{html(preparation.observation_health_level)}</p>'
+        if preparation.observation_confirmation:
+            health_message = {
+                "ADMIN_OVERRIDE": "我以管理员身份确认：当前缺少可信实时校准，仍明确授权本批增加风险的操作。",
+                "FALLBACK_CONFIRMATION": "我确认主观察来源连续缺失，已了解备用来源限制，仍授权本批增加风险的操作。",
+                "RISK_REDUCTION": "我确认当前观察链存在故障或缺失，仍授权本批降低风险的操作。",
+            }[preparation.observation_confirmation]
+            health_confirmation += (
+                '<label class="choice-row"><input type="checkbox" name="observation_confirmed" '
+                f'value="yes" required><span>{html(health_message)}</span></label>'
+            )
         confirmation = f"""
         <div class="state-banner state-incomplete"><strong>请二次确认</strong><p>{html(preparation.platform_name)} · {preparation.item_count} 项 · {html(action_label)}；请在 {html(preparation.expires_at.strftime('%H:%M'))} 前确认</p></div>
         <form method="post" action="/management/executions/submit" class="inline-actions">
           <input type="hidden" name="csrf_token" value="{html(csrf_token)}">{ids}
           <input type="hidden" name="confirmation_digest" value="{html(preparation.confirmation_digest)}">
           <input type="hidden" name="idempotency_key" value="{html(preparation.idempotency_key)}">
+          {health_confirmation}
           <button type="submit">{html(button_label)}</button>
         </form>
         """

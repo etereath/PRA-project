@@ -149,6 +149,14 @@ class InventoryAlertControlReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class CurrentSalesRecoveryControlReadModel:
+    state: StateReadModel
+    trade_date: str = ""
+    previous_run_id: str = ""
+    can_request: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ManagementReadModel:
     pending_tasks: TableReadModel
     pending_reviews: TableReadModel
@@ -173,6 +181,7 @@ class ManagementReadModel:
     task_idempotency_key: str = ""
     execution_idempotency_key: str = ""
     automation_rerun_idempotency_key: str = ""
+    current_sales_recovery: CurrentSalesRecoveryControlReadModel | None = None
 
 
 @dataclass(frozen=True, slots=True)

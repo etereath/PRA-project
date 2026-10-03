@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -16,6 +17,7 @@ from app.operations_web.auth import (
 )
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services.runtime import DEFAULT_RUNTIME_DB
+from app.services.current_sales_recovery import current_sales_cadence_from_environment
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -50,6 +52,7 @@ class OperationsWebSettings:
     platform_name: str = "蚂蚁花团供应商"
     account_id: str = ""
     notification_channel: str = "feishu"
+    current_sales_expected_cadence: timedelta | None = None
 
     @classmethod
     def from_environment(
@@ -140,6 +143,7 @@ class OperationsWebSettings:
                 source.get("DEFAULT_NOTIFICATION_CHANNEL", "feishu").strip().lower()
                 or "feishu"
             ),
+            current_sales_expected_cadence=current_sales_cadence_from_environment(source),
         )
 
 

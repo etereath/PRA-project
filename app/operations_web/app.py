@@ -72,6 +72,7 @@ from app.services.operations_maintenance import (
     OperationsMaintenanceError,
 )
 from app.services.security import LOGIN_RATE_LIMITER, record_security_event
+from app.services.current_sales_recovery import CurrentSalesRecoveryService, RECOVERY_JOB_ID, ORDER_JOB_ID
 from app.exceptions import MobileReviewTransactionError, ValidationError
 from app.mobile_review_http import mobile_review_http_status
 from app.services.workflow import resolve_mobile_review
@@ -196,8 +197,13 @@ class RedactingRequestHandler(WSGIRequestHandler):
 
 
 class OperationsWebApplication:
-    def __init__(self, container: OperationsWebContainer) -> None:
+    def __init__(
+        self, container: OperationsWebContainer, *,
+        current_sales_expected_cadence: timedelta | None = None,
+    ) -> None:
         self.container = container
+        if current_sales_expected_cadence is None:
+            current_sales_expected_cadence = container.settings.current_sales_expected_cadence
         self.master_data = RuntimeMasterDataProvider(
             container.runtime_repository,
             configured_account_id=container.settings.account_id,
@@ -211,6 +217,11 @@ class OperationsWebApplication:
             container.runtime_repository,
             container.settings.paths,
             master_data_provider=self.master_data,
+            current_sales_expected_cadence=current_sales_expected_cadence,
+        )
+        self.current_sales_recovery = (
+            CurrentSalesRecoveryService(container.runtime_repository, expected_cadence=current_sales_expected_cadence)
+            if current_sales_expected_cadence is not None else None
         )
         inventory_alerts = InventoryAlertService(container.runtime_repository)
         self.inventory_application = InventoryApplicationService(
@@ -243,6 +254,7 @@ class OperationsWebApplication:
             execution_profile=container.settings.environment,
             configured_account_id=container.settings.account_id,
             master_data_provider=self.master_data,
+            current_sales_expected_cadence=current_sales_expected_cadence,
         )
         self.price_resolution = PriceExecutionResolutionApplicationService(self.execution_authorization)
         self.review_resolution = ReviewResolutionApplicationService(
@@ -408,6 +420,11 @@ class OperationsWebApplication:
             if method != "POST":
                 return self._method_not_allowed("POST")
             return self._automation_rerun(environ)
+
+        if path == "/management/automation/current-sales-recovery":
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._current_sales_recovery_request(environ)
 
         if path == "/system/worker-recovery":
             if method != "POST":
@@ -1209,6 +1226,7 @@ class OperationsWebApplication:
                 self._many(form, "task_ids"),
                 self._first(form, "confirmation_digest"),
                 self._first(form, "idempotency_key"),
+                observation_confirmed=self._first(form, "observation_confirmed") == "yes",
             )
         except ExecutionAuthorizationError as exc:
             return self._control_error_redirect(
@@ -1301,6 +1319,8 @@ class OperationsWebApplication:
         interval_raw = self._first(form, "interval_minutes").strip()
         offset_raw = self._first(form, "offset_minutes").strip()
         try:
+            if self._first(form, "job_id") in {RECOVERY_JOB_ID, ORDER_JOB_ID}:
+                raise AutomationConfigurationError("只读恢复使用专用调度，不能改为定时销售扫描。")
             job = self.automation_configuration.configure_job(
                 session.principal,
                 job_id=self._first(form, "job_id"),
@@ -1365,6 +1385,39 @@ class OperationsWebApplication:
             session.principal.subject,
             f"{scope}库存预警已保存：阈值 {policy.threshold_qty} 扎",
         )
+        return self._management_redirect("automation_receipt", token)
+
+    def _current_sales_recovery_request(self, environ) -> Response:
+        session, form, denied = self._management_write_context(
+            environ, route="/management/automation/current-sales-recovery",
+            capability=Capability.MANAGE_BUSINESS,
+        )
+        if denied is not None:
+            return denied
+        assert session is not None and session.principal is not None
+        if self.current_sales_recovery is None:
+            return Response.text("404 Not Found", "当前销售恢复入口尚未启用。")
+        try:
+            result = self.current_sales_recovery.request(
+                now=self.queries._now(),
+                retry_of_run_id=self._first(form, "retry_of_run_id") or None,
+                expected_trade_date=date.fromisoformat(self._first(form, "trade_date")),
+                requested_by=session.principal.subject,
+            )
+        except ValueError:
+            return self._control_error_redirect(
+                session.principal.subject, "automation_error",
+                "页面状态或恢复配置已变化，请刷新后重新检查。",
+            )
+        except Exception:
+            return self._control_error_redirect(
+                session.principal.subject, "automation_error",
+                "未能确认恢复请求结果，请刷新状态；同一请求不会重复排队。",
+            )
+        message = "当前无需新恢复，请查看质量与新鲜度。"
+        if result is not None:
+            message = "只读恢复已排队，等待后台采集。" if result[1] else "相同恢复已记录，未重复创建。"
+        token = self.control_store.put(session.principal.subject, message)
         return self._management_redirect("automation_receipt", token)
 
     def _automation_rerun(self, environ) -> Response:
@@ -1703,8 +1756,14 @@ class OperationsWebApplication:
         )
 
 
-def create_application(container: OperationsWebContainer | None = None) -> OperationsWebApplication:
-    return OperationsWebApplication(container or build_container())
+def create_application(
+    container: OperationsWebContainer | None = None, *,
+    current_sales_expected_cadence: timedelta | None = None,
+) -> OperationsWebApplication:
+    return OperationsWebApplication(
+        container or build_container(),
+        current_sales_expected_cadence=current_sales_expected_cadence,
+    )
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:

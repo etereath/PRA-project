@@ -1,7 +1,7 @@
 # Task 13.7-F1 — 当前销售经营态完整功能
 
 Issue：#62。规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`（#61 已合并）。
-交付状态：PLANNED；本文件不是实现、实机或验收通过证据。
+交付状态：PARTIAL IMPLEMENTATION / HOST & INCIDENT TARGETED PASS；功能尚未完整实现，现场证据与代码范围见第 8～14 节。
 
 ## 1. 最新 Owner 裁决与后续任务
 
@@ -91,3 +91,131 @@ F1 第一批实现顺带一次同步 Current Status、开发入口与本功能�
 送审提供固定 Head、完整功能旅程、实际接口/消费者、源码与具体断言、真实 READ_ONLY/CI/本地证据区别、未核验项、受影响旧路径。整包一次审查、冻结问题集中整改；不为每个 helper 单开验收。
 保持 Draft。当前规划/开发不授权 merge、部署、生产迁移、真实平台写或实际 authority cutover；READ_ONLY 现场操作亦需已有对应授权。
 F1 功能实现通过不等于 13.7 完成；F3/S3 是强制完成条件。
+
+## 8. 首次无影刀 UIA 探索（2026-10-03，Asia/Shanghai）
+
+本次基于 `99d8ed774859b8ad539a017c4e261a89f977041a`。用户授权通过已有 URI 打开小程序、使用已保存凭据登录和直接 UIA 只读探索，明确要求本次不使用影刀；随后确认冻结期 CurrentTradeDaySalesObservation 的实际入口为 **首页 → 明日备货**。该确认确定来源入口，不代替跨 cutoff 的现场证据。
+
+已观察到的边界：
+
+- Windows URI 启动成功；通过 Windows Credential Manager 读取原配置对应的单条凭据，UIA 选择员工登录、填写并提交后进入小程序。只复用无第三方依赖的凭据读取模块，未启动影刀、Worker 或 Queue Service；凭据未输出或保存到取证文件。
+- `@oai/sky` 可读取小程序的 UIA 文档树与文本。明日备货页暴露“商品名称 / 汇总数量 / 金额”，本次在 18:00 前显示“暂无信息”。这只证明当时页面空态可读取，不能单独证明当前交易日可信零、日期归属或来源完整性。
+- 今日供应页可读明确日期、接单状态和“销售量(扎)”；其商品列表可读等级、品种、包装规格、长度、合计及“没有更多了”。订单页可读交易日、订单数量、下单时间和尾标。这些是不同页面的已观察能力，不能假定明日备货的非空行结构与它们相同，也不能用今日供应代替冻结期来源。
+- 订单页的“第 N 次购买”在 UIA 中拆为相邻文本节点，已有可读样本；尚未实现 F2 字段采集、完整性校验或持久化。
+- 同一 UIA 树保留后台 Page-Frame，导航过渡时 `document_text` 也可能拼接旧页。采集必须确认当前页面及导航稳定状态，不可对整窗文本直接求和；控件索引只绑定当次观察。一个返回图形的索引点击未导航，使用截图确认箭头位置后返回成功。首次无截图索引点击曾报 `coordinate input geometry is unavailable`，补充窗口几何采集后可操作。因此本次证明是 UIA 文本读取加必要的导航定位，不声称所有控件均支持原生 Invoke 或无前台无人值守运行。
+
+本地取证文件 `uia-discovery-1791016160219.json` 含 5 组允许字段观察，保存在 Git 外的本机 F1 取证目录，UTF-8 回读一致；SHA-256：`18cdca89f4b515f35bd12ffbb4095fb13f734eba42263fc3b390f9288bf2e310`。真实经营数值、账号、完整 URI 和凭据不进入 Git。源码基线、人工来源确认与现场观察分别记录；该记录不等于正式 Adapter/Importer 证据。
+
+下一现场步骤由本会话 F1 实施者负责：在 18:00 后且订单页仍显示上一交易日的窗口，重访已确认的明日备货，记录时间/页面归属、非空品种等级与数量单位、完整尾部或可信空页依据；继续核对 cutoff 重置及订单 rollover 的来源接管。当前未取得该窗口，未验证非空行、重置、跨日或接管。失败/页面语义不符时保留缺失并报告，不补零、不改用旧 Summary。本次现场探索停止在此依赖，不启动定时后台任务；随后用户授权继续开发其他部分，见第 9 节。
+
+本次未改生产 Runtime、平台商品、库存、价格或订单，未实施 authority cutover。尚无生产 UIA Adapter、累计持久结构、selector、Health 或 Web 接线；不把 Codex 的交互式 UIA 可用性当作无人值守执行链已交付。仅进行探索记录的语义、UTF-8 和 diff 检查，不运行 pytest、Ruff 或完整 CI。
+
+## 9. 首批独立开发：订单事实到当前查询（2026-10-03）
+
+用户在同一会话明确继续开发不依赖冻结窗口的部分。首批代码基于 `99d8ed7` 的本地工作区，未 commit/push；不是整包 F1 送审或功能通过。
+
+复用判断：现有 `OrderObservationImporter` 已承担 claim/目标日期绑定、原子导入、内容摘要、append-only 和精确重放，不另建订单事实表。既有 `SalesFactSelectionService` 面向 Settlement，并使用其 scope、SKU dimensions 和估算优先逻辑；直接拿来作 F1 current 会缺少品种＋等级聚合、按观察时刻的新鲜度和冻结期来源接管边界。新增的 `CurrentSalesQueryService` 仅承担这段只读组合职责，没有新表、Schema、后台 owner、Queue、恢复状态机或扣减责任。
+
+实际接口：
+
+- `app/services/current_sales.py`：`CurrentSalesQueryService.read()` 输入平台、品种名、等级、带时区的当前时间、调用方显式传入的 provider cadence；从持久 TimePolicy 得到当前平台交易日，在同一 SQLite 读事务内读取 policy、order batch/items 和来源 run。复用原订单 canonical hash 重新校验完整内容、完整页/空页合同及 frozen target；拒绝跨 cutoff 批次、损坏或不完整来源。来源导入完成即可读取，不要求 run/ACK/archive 收尾完成。
+- `CurrentSalesState` 返回 scope（含日期/单位）、quantity 或缺失、quality、freshness、采集区间、来源 ID/digest 和被拒绝来源。新鲜度按所选范围内最早 row observed-at 计算，扫描完成或导入时间不续鲜。SKU 映射歧义不会使合格聚合失效，但本批**不提供 SKU 投影**：导入时的 current mapping 不足以证明整个累计范围的唯一归属。
+- `select_current_sales()` 是接管计算入口：兼容平台/交易日/品种等级/单位/覆盖起点才比较，以观察时间选一个累计值，不按到达顺序或数量最大值选择，也不相加。重叠采集区间出现不同值时保留来源并返回冲突，后续明确较新的直接证据可恢复。冻结期类型仅在合成单元用例中使用，尚无正式采集/导入入口，不能借构造内存对象声称 IG-07 通过。
+- `OperationsQueryService.current_sales()` 已直接消费上述服务，为后续 F2 与页面共用保留实际查询接缝。尚未接入页面渲染或 HTTP 路由，现役 `/today`、Quality 和旧 authority 没有切换。本批不复制或调用旧 `refresh_settlement_and_inventory`。
+
+测试扩展理由：原 Importer 测试覆盖导入/重放，不覆盖新 current 查询的来源选择、freshness、1:N 聚合和 Web query 消费。本批复用 `tests/test_order_observation.py` 的正式 Adapter/Importer/claim/mapping 夹具，在 `tests/test_current_sales.py` 验证临时 Runtime 导入→查询→重启/重放；查询前后全库逻辑摘要一致，未创建 Queue。另复用两个直接依赖文件内的明确用例，未运行整个文件或全仓回归。
+
+验证记录：首轮 `tests/test_current_sales.py` 加 `test_order_observation.py::test_import_preserves_duplicate_identity_multiset_and_mapping_states`、`test_operations_web_read_models.py::test_today_uses_trade_day_summary_and_distinguishes_trustworthy_zero`、`test_today_does_not_query_a_guessed_trade_day_when_time_policy_is_unavailable` 为 **11 passed / 4 failed（11.66 秒）**。四个失败分别为夹具访问不存在的 `AutomationRun.status`，及三个故障模拟试图修改 append-only 事实；改用 `run_status` 和读边界故障注入，保留真实 DB guards。四项各复跑一次 **4 passed**；同批新增“较新采集失败”用例因夹具未先结束旧 UI 占用而失败，使用已有 `finish_run` 收尾后该项仅复跑一次 **1 passed（2.31 秒）**。中间批次为 **4 passed / 1 failed（5.19 秒）**。累计 **16 个定向用例有通过证据**，不是一次完整 suite 结果；目标文件 Ruff、严格 UTF-8 回读和 diff 检查通过。
+
+下一步仍由本会话 F1 实施者负责：补齐真实明日备货证据后确定其持久输入合同，并继续 SKU 全范围归属、provider cadence/Health/Recovery 与同源 Web 展示。首批 freshness 字段不是 S0–S4 Health，也没有触发恢复或授权 gate；完整 F1-AC01～06 未完成。新增生产持久结构前仍须说明现有模型缺口。没有部署、生产 DB 修改、真实平台写或 authority cutover。
+
+## 10. 订单来源到 Web 的隔离接线（2026-10-03）
+
+用户继续要求推进不依赖现场的部分。本批补齐正式订单导入 → `CurrentSalesQueryService.read_all()` → `/today` 与 `/database/quality` → 既有 HTML renderer 的最小只读链。平台总量与品种等级明细复用同一次 SQLite 读取快照，整批只做一次来源资格校验；分页只切展示行，不以当前页计算总量。总量相同但明细冲突时，总量仍返回冲突与缺失数量，不能把抵消误当一致。没有新增持久结构、后台任务或写责任。
+
+`create_application(..., current_sales_expected_cadence=...)` 显式注入正 cadence 后，仅这两处页面改用新查询；默认 `None` 与现役启动入口保持旧读源。该参数供隔离接线验证，尚不是完整 authority cutover：其他销售分析、历史结算、决策和 Health 消费者未在本批迁移，不能启用到生产后声称已经统一。新页面显示当前交易日累计销量、单位、完整订单来源、观察起止和状态；可信零、缺失、partial、过期保留值与冲突分别呈现。不补成交金额、均价或 SKU 归属；实物库存保持独立参考。质量页不支持的日期或平台返回不可用，不退回 Settlement。今日页链接至同源质量页，分页保留筛选条件，既有认证与登录 CSRF 流程不变。
+
+测试扩展对应的生产风险是页面补零、过期续鲜、混用旧 Settlement、总量掩盖明细冲突，以及读路径产生副作用。原有查询单元测试未经过 HTTP/renderer，因此在原 `test_current_sales.py` 复用订单 Adapter/Importer/Run 与 Web 登录夹具，增加七种临时 Runtime 场景；没有新增测试框架。检查未登录重定向、登录后两个真实路由、异常筛选、单一读源、业务数据库逻辑摘要不变和未创建 Queue。冲突场景使用两个独立合法 Run 的合成重叠观察，不修改 append-only 数据。
+
+验证：本批首轮为 `tests/test_current_sales.py` 加既有 Web 两个指定测试函数，共 **15 passed / 7 failed（16.74 秒）**。发现并修正今日页沿用旧标题/说明的问题；另修正新增夹具的大小写/排序预期、同 Run 异内容导入及零数量订单。保留 Importer 原约束，七项各复跑一次 **7 passed（15.04 秒）**。renderer 调整后，仅重跑默认读源两个指定函数的三个参数用例，**3 passed（4.31 秒）**。本批共 22 个不同用例有通过证据，非一次完整 suite；目标文件 Ruff、严格 UTF-8 与 diff 检查通过，未运行全量回归或 CI。
+
+当前完成的是订单来源的页面接线与隔离 HTTP 验证，没有启动实际 Web 服务或做浏览器视觉验收。冻结期正式 Adapter/Importer、SKU 全覆盖归属、provider cadence 与 S0–S4 Health/Recovery 仍由本会话 F1 实施者继续；需要真实明日备货窗口的部分保留现场依赖。没有提交推送、部署、生产 Runtime 修改、平台写或 authority 切换，F1 功能验收尚未完成。
+
+## 11. 订单 Provider 健康与只读恢复（2026-10-03）
+
+复用与具体缺口：只返回 freshness 会使无人接管的缺失长期停留在页面，也不能区分实际恢复失败、UI 排队和人工暂停。现有 Worker Recovery 处理宿主/Worker 故障，不能代替业务 Provider 校准；常规 FULL_MARKET_SCAN 窗口会过期/合并，旧订单 composition 还带结算/库存后处理。因此新增 `CurrentSalesRecoveryService` 仅组合现有 Automation Job/Run/link/event/lease 与 OrderScanHandler/Adapter/Importer；两个显式 Job 配置使用已有 MANUAL_ONLY 父调度及 CHILD_ONLY 订单子任务。没有新增表、Schema、持久状态机、Queue、daemon、account 维度或平台写 handler。`current_sales_recovery_jobs()` 只返回待配置对象，不自行写配置；非本组 Job 存在时拒绝启动该隔离 composition，防止接管旧任务或被旧 handler 消费。F3 需把组合接入正式 Automation host 后统一切换，不能直接部署本隔离入口代替现役调度器。
+
+实际链为 `CurrentSalesRecoveryService.run_cycle()` 读取正式 selector → S3 缺失/失鲜时创建持久恢复 Run → 原 AutomationService 的 UI gate/claim → 父任务原子交接 ORDER_SCAN → Reader/正式 Adapter/Importer → selector → 健康与现有 Web。这里注入的是 Reader 协议，没有构造影刀 transport，也没有旧 post-import 回调。新鲜度仍使用显式 provider cadence：首个超期周期为 S1，第二个周期起无合格备用来源则 S3；没有合格历史事实时直接请求恢复。S2 只接受同范围且新鲜的另一合格直接 Provider，当前订单 composition 尚未接入实际 fallback，S2 只有纯合同测试证据。
+
+恢复事实由既有 Run 终态和事件派生，不另存恢复状态。每个事实基线的自动请求使用稳定幂等键并与请求事件原子落库；暂停和有效 UI 占用保持 S3/Automation 等待，重启后继续同一 Run。普通 Timeout/局部 SKU 失败仍为 S3，失败后转 Human 排查，不因时间推移或轮询自动再试。只有可信 Reader 明确发出 `ConfirmedCalibrationFailure(scope="PLATFORM", evidence_sha256=...)`，且对应子 Run 持久失败事件存在，才显示 S4；该接口要求真实采集实现提供平台级失败证据，当前测试使用合成摘要，不代表平台现场已失败。合格导入不因随后 ACK 失败而失效。排队跨 cutoff 的旧子任务在读取前 SKIPPED，新交易日使用自己的恢复请求。
+
+人工重试接口为 `request(now=..., retry_of_run_id=...)`，引用当前终态恢复 Run；同一前序只生成一个后继，重复调用与并发调用复用同一结果。活动恢复不会因不同点击再创建一份。成功取得新鲜合格事实后恢复 S0。该命令目前供可信宿主使用，尚无已认证的 Web 重试按钮，不能把页面“显式重试”的说明当作操作者入口已经交付。两个既有页面读取同一派生健康结果与下一步；GET 不排队、不重试。质量页紧凑表格原先隐藏 detail，现通过该页 notice 展示处理说明。
+
+新增验证覆盖的风险是重复恢复、排队误判 S4、宿主异常冒充平台故障、跨日错读和导入后 ACK 失败导致合格事实丢失。复用已有订单 fixture、Automation lease/dispatch、Web 登录夹具，新增 `test_current_sales_recovery.py`，没有另建测试框架。隔离链还比较所有非 Automation/Order 表前后内容，证明不生成销售 Task、不改 Settlement/库存；HTTP 读取比较全库逻辑摘要。四个测试文件内的定向记录：首批 **11 passed（22.74 秒）**；追加并发/ACK/跨日与七个现有页面场景 **10 passed（32.52 秒）**；HTTP S4 与两个既有依赖回归 **2 passed / 1 failed（13.95 秒）**，失败暴露质量页隐藏说明；修正后该失败项仅复跑一次，并随重试接口调整重跑三个对应案例，**4 passed（21.29 秒）**。共 24 个不同用例有通过证据，不是全量回归；目标 Ruff、严格 UTF-8、AST 与 diff 检查通过，新文件格式化前后 AST 相同。
+
+剩余业务缺口仍由本会话 F1 实施者承担：真实 UIA Reader 与冻结期来源资格/持久合同、SKU 全交易日归属、实际 fallback、正式 Automation 宿主和人工重试入口、Incident/Outbox 以及写授权的 S2 确认/S3 覆盖/S4 风险增加阻止尚未闭合。本批健康结果是诊断与恢复输入，不授予写权限，也没有接入 Emergency 下架。没有运行全量回归/CI、生产服务、部署、真实平台写或 authority cutover；F1 功能级验收尚未完成。
+
+## 12. 恢复管理入口与有证据的 SKU 投影（2026-10-03）
+
+本批更新第 11 节的人工入口与 SKU 缺口。现有“业务管理”页新增当前销量只读恢复表单，POST `/management/automation/current-sales-recovery` 沿用 Session、MANAGE_BUSINESS、CSRF 与 PRG，不新增认证层。服务请求绑定页面交易日、当前恢复前序，并把已认证主体保存到同一持久请求事件；旧日表单、其他恢复前序、缺失 CSRF、无权限和未启用读源均不能创建请求。首次请求、终态重试和重复提交复用原有幂等链，GET 不排队，HTTP 不运行 Reader。专用恢复 Job 不再出现在普通定时扫描表单中，通用配置路由也拒绝将它改成定时销售扫描。暂停或配置不完整时不给出可执行表单；宿主配置仍由部署入口管理。
+
+隔离旅程已通过真实 WSGI 路由：登录 → 管理页请求 → 持久 Run → 后台读取失败 → 管理页重试 → 重复提交不重复创建 → 重启后的既有 Automation 执行 → 合格导入 → 今日、质量和管理页显示 S0。没有通过 Web 请求直接调用采集器；正式生产宿主尚未安装/接线，不能把此隔离旅程写成部署完成。
+
+SKU 证据缺口有明确实现依据：`MasterDataManagementService._import_payload()` 的历史导入事件只保存记录数量与文件摘要，MAPPING_MUTATION 保存变更请求的新行；订单 Importer 也只保存 accepted mapping version，不能据此重建任意时刻的完整旧映射。因此不为当前 1:1 映射默认补历史证明，也不新增历史表。本批复用现有 DB authority、快照摘要与不可变事件，支持“在完整累计时段开始前已进入 DB 权威，之后没有相关变更”的可证明子集。时间等于覆盖起点也不当作已在此前生效；读时有更新、在日内/边界才 cutover、仍用工作簿或摘要不匹配均不投影。
+
+`CurrentSalesQueryService.read_all()` 在原订单读取事务内取得映射证明，返回 `CurrentSalesView.sku_projections`。每个 `CurrentSalesSkuProjection` 保留原始聚合 `source`（包括 quality/freshness）、SKU/数量或缺失、原因、映射快照摘要及权威事件引用。校验覆盖起点到观察结束的所有有效期边界，每个片段及端点均须有 VERIFIED 映射且始终唯一对应同一 SKU，数量单位也须一致；当前 sale_enabled 不参与历史归属过滤。1:N、日内 SKU 切换、映射缺口和单位不符只阻止 SKU 投影，不丢失合格聚合、不扩大 Health 影响。今日和质量表增加 SKU 归属/未证实原因。已有完整历史、但日内发生过映射变化的更一般场景，仍不尝试恢复或分摊。
+
+验证复用已有 Web 登录、订单 Adapter/Importer、受控主数据 Import/Compare/Cutover 与工作簿夹具；新增 `test_current_sales_mapping.py` 的原因是既有测试没有证明整个累计时段的唯一归属，时间固定在夹具入口，没有改写不可变历史或删除 guard。两批恢复入口/认证回归分别 **14 passed（15.41 秒）**、**3 passed（3.24 秒）**；映射场景 **10 passed（7.44 秒）**；原当前查询及新增切换边界 **20 passed（15.55 秒）**。本批四文件内共 47 个不同定向用例通过，没有失败或全量回归。测试验证普通业务表和 GET 全库逻辑摘要不变；目标 Ruff、UTF-8/AST/diff 检查通过，格式化前后 AST 相同。
+
+本会话 F1 实施者继续负责真实 UIA Reader/冻结期资格及导入、实际备用 Provider、正式 Automation 宿主、Incident/Outbox 和写授权健康门禁。涉及历史变化的 SKU 归属保留缺失，不能用本批稳定映射子集代替所有历史情况。没有启动生产服务、切换生产读源、操作真实 Runtime/平台、提交推送或部署；完整 F1 功能验收仍未完成。
+
+## 13. 写授权的观察健康门禁（2026-10-04）
+
+用户要求继续推进除实机外的部分，并明确裁决“涨价降低风险，降价增加风险”；已同步到业务合同 §13。上架按风险增加、下架按风险降低；混合调价批次包含降价即按风险增加处理。方向按 Task 的预期旧价格与目标价格判断，既有成本下限、identity/mapping、expected old、授权有效期、写前读取与写后回读仍适用。目标已由合格当前观察满足时，沿原零写收口，不因当前销量观察缺失要求额外写授权。
+
+具体缺口：此前 S0–S4 只供诊断和恢复消费，用户可能在观察失效后仍沿普通执行入口提交降价/上架；仅在 Web 加提示也不能防止已接受授权排队期间事实恶化。本批直接扩展现有 `ExecutionAuthorizationApplicationService` 和 `TaskExecutionCoordinator`，复用确认摘要、不可变 continuation envelope、Task 审计、过期与 RECONFIRM 收口，没有新增表、状态机、Queue 或 blocker Service。
+
+隔离接线仍由 `current_sales_expected_cadence` 显式启用；Web 与授权服务消费同一当前订单查询/健康逻辑，默认生产启动配置未变。预览把平台、交易日、cadence、健康级别、确认方式、风险分类、来源引用/摘要及恢复 Run 绑定进确认摘要；最终提交重新读取健康，不能靠客户端声称级别或已确认放行。S2 风险增加需单独勾选；S3 仅既有 `SYSTEM_ADMIN` 权限可显式覆盖，提交时再次核验权限；S4 风险增加拒绝。S3/S4 的涨价、下架可由具备既有提交权限的人员额外确认后继续。健康改善不要求重复确认，确认要求变高、跨交易日或 cadence 变化则重新预览。
+
+价格最终授权沿既有原子 `accept()` 保存 envelope，Worker 前的 Coordinator 从持久记录恢复并在首次投递前再次检查。重启后丢失配置、旧 envelope 缺少相应授权、观察恶化或配置变化均以既有 RECONFIRM 结束旧授权；Task 保持待重新决定/确认，不自动补授予覆盖。已投递链路继续追踪及唯一 RECONCILE，不在健康门禁中猜测历史写入结果或重发。下架沿既有 v5 发布路径，在 Task 授权审计中保留健康确认；没有改造 v5 生命周期或执行协议。当前健康规则只作用于蚂蚁平台，没有新增 account scope 或跨平台阻断。
+
+验证对应风险是客户端漏勾、越权覆盖、确认材料替换、排队后降级和进程重启丢失门禁。新增 `test_current_sales_authorization.py` 复用既有真实临时 Runtime、主数据、人工 Task、WSGI 登录、持久授权和正式 file Queue 发布夹具，没有新的测试体系或真实平台交互。真实缺失来源的 HTTP 旅程验证 S3→管理员勾选→持久交接→重启→发布；S0–S4 边界通过合成健康输入验证，S2 尚无真实 fallback，不能视为该来源的业务验收。已有价格执行/重启、UNKNOWN 唯一对账、v5 和零写结束用例作为直接回归。
+
+三批结果为 **19 passed（18.92 秒）**、**9 passed（27.31 秒）**、**6 passed（7.21 秒）**；最后一批因调整配置绑定与摘要故障注入而定向复跑，四个测试文件共 29 个不同用例有通过证据，没有测试失败。最初 Ruff 发现一个新测试未使用导入，移除后目标检查通过；严格 UTF-8/AST、中文回读与 diff 检查通过。未执行全量回归、完整 CI、生产服务或实机链。
+
+本批实现的是显式启用下的正式授权接缝，生产 Queue/Automation 宿主统一接线和 F3 authority cutover 仍未实施。真实 UIA Reader、冻结期输入资格/导入、实际 fallback、涉及历史变更的 SKU 投影以及 Incident/Outbox 仍由本会话实施者推进；不能以本批定向授权证据宣告整个 F1 或生产链可用。未提交推送、部署、改真实 Runtime 或操作平台。
+
+## 14. 连续离线施工：宿主、正常采集与 Incident/Outbox（2026-10-04）
+
+用户要求连续推进所有可推进部分，继续排除实机。具体缺口是：恢复函数缺少实际宿主入口，Web 与 Queue Service 的 cadence 注入未统一；只有 S3 恢复会让正常观察每次先过期再修复；健康诊断没有可重启的 Incident/通知交接。本批复用现有 Automation Run/事件、进程锁、heartbeat、Incident 和 Outbox，未新增表、Job 类型、并行恢复状态机或通用配置服务。
+
+### 14.1 统一配置与正常观察
+
+`PRA_CURRENT_SALES_CADENCE_SECONDS` 为唯一显式启动开关，空值维持既有路径，非空必须是正整数秒。Operations Web Settings、Web 查询/授权、Queue Service 的 Coordinator 和 Automation 宿主使用同一解析函数；不读取浏览器传入的配置。已接受的健康授权仍绑定自己的 cadence，后台重启后丢失或改变配置不默默放行。没有修改真实环境变量或配置文件。
+
+`CurrentSalesRecoveryService.request_observation()` 复用现有只读父/子 Job 和 `ensure_run`：正常观察第一次到期（S1）时，一个合格基线只排一个普通读取 Run；事件使用 `CURRENT_SALES_OBSERVATION_REQUESTED`，与主动 Recovery 的事件区分。普通读取失败保持相应 S1，持续缺失到 S3 才持久请求真正 Recovery；只有 Recovery 的明确平台级失败可以 S4。成功观察形成新基线，按 cadence 持续读取；多次累计来源仍只取一个值，不相加。暂停不启动普通读取，合法 UI 占用继续沿既有 lease 等待；已排队的冗余读取如果发现新鲜合格事实则 SKIPPED，不重复访问页面。Adapter、Importer 与 Automation 的时间判断统一使用 Runtime 持久 TimePolicy，避免宿主加载策略后采集仍使用默认策略。
+
+`scripts/run_automation_service.py` 在该开关下选择 F1 composition，沿用同一个 Runtime 对应的 `ProcessFileLock` 和 `AutomationHeartbeatStore`。空的隔离 Runtime 只配置原有两个读取/恢复 Job；已配置 Runtime 保留暂停和配置，拒绝混入旧 Job 或旧 handler 开关，不注册旧结算、库存回调、影刀 transport 或写操作。生命周期提供常规轮询、`--once`、STOPPED/FAILED heartbeat 和安全错误码；竞争进程拿不到锁时不覆盖运行者的 heartbeat。
+
+Reader 必须由受信任的本地 composition 注入 `main(current_sales_reader=...)`，没有任意模块路径加载或从 Web 指定采集代码的入口。**当前 stock CLI 尚无已合格 UIA Reader，设置开关后直接运行会在打开 Runtime 前明确拒绝。** 这是待实机资格完成后的接入点，不是已可部署采集器。隔离测试实际调用同一 main/进程锁/循环/Adapter/Importer，注入合成 Reader；生产部署、真实 Reader 绑定及 authority cutover 仍保留给后续证据和 F3 授权窗口。
+
+### 14.2 Incident 与持久通知交接
+
+宿主在读取前后把健康状态投影到既有 Incident：`ORDER_PAGE_UNAVAILABLE` / `CURRENT_SALES_HEALTH`，保留平台和当前交易日，`blocks_finalization=false`，不进入价格 Emergency。相同基线、级别、恢复 Run、负责方和下一步不重复登记；恢复中由 Automation 执行，失败或暂停时管理页显示实际下一步。新鲜合格事实可结束当前 Incident；跨交易日仅结束旧当前观察责任并为新范围重新判断，明确不倒推历史平台恢复成功。
+
+通知意图保存在不可变 Incident 事件内，再用该事件 ID 作 Outbox 幂等键。宿主每轮补齐没有 Outbox 的事件，包括已 RESOLVED 的 Incident，因此在“Incident 已提交 → 通知尚未入队”之间退出仍可重启续接。事件保存原 channel/内容，配置变化不改写旧通知。通知只含平台、交易日、健康和负责方/下一步，指向既有管理恢复入口；不含凭据、URI、token、经营明细，也不新建 Review。现有发送服务负责租约、重试和不确定交付；本次只用 `FakeSender` 验证，没有发送真实消息。
+
+通知/Incident 投影异常不会阻止只读校准，也不把合格当前事实改判为 S4；本轮 heartbeat 的 errors 返回 `CURRENT_SALES_INCIDENT_SYNC_FAILED`，下一轮自动重试投影/补入队。进程退出则沿原宿主重启续接。Incident、通知都不承担自动下架授权，不生成销售 Task、Review、库存交易或平台操作。
+
+### 14.3 验证与尚不可推进项
+
+新增 `test_current_sales_host.py` 复用此前订单、恢复、Web 和 Queue 夹具，验证实际 main 启停/锁/重启/暂停、共同环境配置、正常 cadence 两次成功续读及失败转 Recovery、Incident 去重/跨日、事件提交后两处退出、Outbox 补齐与真实租约加 FakeSender 交付。原查询证明不能覆盖这些跨进程交接风险，因此补充该文件；原恢复与授权文件仅选直接受影响用例。
+
+首批 **12 passed / 4 failed（14.15 秒）**；根因为既有状态转换事件把详情包在 `transition` 内，而新增通知补投只查了顶层，导致恢复通知遗漏，另一个断言也取错层级。修正查询/解包后四个失败项各复跑一次 **4 passed（7.95 秒）**。为避免通知故障阻断校准，新增隔离验证并把进程退出注入改为 `SystemExit`，连同直接恢复/授权回归 **16 passed（25.60 秒）**；正常 cadence 成功续读与宿主拒绝分支 **5 passed（5.08 秒）**。三文件共 31 个不同用例有通过证据，未运行全量回归或完整 CI。目标 Ruff、严格 UTF-8/AST、中文回读和 diff 检查通过。
+
+当前可独立验证的查询、稳定映射投影、同源页面、正常订单采集调度、只读恢复、人工重试、授权健康门禁及 Incident/Outbox/宿主接缝已实现。剩余依赖不是待写的五个标签或占位服务：
+
+- UIA 订单 Reader 的完整滚动/页面边界，以及“明日备货”冻结期的非空行、单位、交易日归属、重置与尾部资格仍需实机；在这些证据之前不编造累计 Adapter/Importer 持久合同。
+- 实际备用来源尚未证明，S2 只有合成健康合同证据。不能把旧 Summary、未合格 QUICK 或内存构造对象接成真实 fallback。
+- 日内曾变化的映射缺少可重建的完整历史；稳定映射子集外继续返回未证实，不补分摊或重写旧历史。扩建主数据历史超出本次最小 F1 子集，需另有实际输入依据。
+- 正式部署和全消费者 authority 切换/旧链退役属于 F3 授权窗口；本批仅交付接线代码及隔离证据，没有启动实机或生产服务、操作真实 Runtime、推送或部署。完整 F1 业务验收仍未完成。
