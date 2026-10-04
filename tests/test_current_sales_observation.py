@@ -1,0 +1,244 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+import json
+
+import pytest
+
+from app.enums import AutomationRunStatus
+from app.repositories.automation_repository import AutomationLeaseLostError
+from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
+from app.services.current_sales import CurrentSalesQueryService
+from app.services.current_sales_observation import (
+    SALES_OBSERVATION_EVENT,
+    CurrentTradeDaySalesCapture,
+    CurrentTradeDaySalesRow,
+    import_current_sales_capture,
+)
+from app.services.current_sales_recovery import CurrentSalesRecoveryService
+from app.services.daily_closing import DailyClosingService
+from app.services.operational_time import OperationalTimeService
+from tests.test_current_sales import CADENCE, NOW, SCOPE
+from tests.test_current_sales_recovery import Reader, _runtime
+from tests.test_daily_supply import _inventory
+from tests.test_order_observation import _mappings
+
+
+def _capture(now=NOW):
+    return CurrentTradeDaySalesCapture(
+        OperationalTimeService().classify(now).platform_trade_date,
+        now - timedelta(seconds=2),
+        now - timedelta(seconds=1),
+        (CurrentTradeDaySalesRow("合成玫瑰甲", "A级", 7),),
+        "扎",
+        True,
+        "NO_MORE",
+        "EXPLICIT_PAGE_DATE",
+        "a" * 64,
+        "b" * 64,
+    )
+
+
+class CumulativeReader(Reader):
+    def __init__(self):
+        super().__init__()
+        self.cumulative = _capture()
+        self.cumulative_calls = 0
+        self.ack_failure = False
+
+    def read_current_trade_day_sales_read_only(self, request):
+        assert request.execution_mode == "READ_ONLY"
+        self.cumulative_calls += 1
+        return self.cumulative
+
+    def acknowledge_last_result(self):
+        if self.ack_failure:
+            raise OSError("synthetic ACK loss")
+
+
+def _run(service, reader, now=NOW):
+    return service.run_cycle(
+        reader=reader,
+        mappings_provider=_mappings,
+        clock=lambda: now,
+        owner_token="cumulative-test",
+        regular_observation=True,
+    )
+
+
+def test_cumulative_host_restart_then_order_takeover_keeps_inventory(tmp_path):
+    runtime, _, service = _runtime(tmp_path)
+    before = _inventory(runtime)
+    reader = CumulativeReader()
+    assert not _run(service, reader).errors
+    state = service.current(now=NOW)
+    assert state.quantity == 7 and state.selected.provider == "CURRENT_TRADE_DAY_SALES"
+    assert service.health(state, now=NOW).level == "S0"
+    assert reader.calls == 0 and reader.cumulative_calls == 1
+    restarted = CurrentSalesRecoveryService(
+        SQLiteRuntimeRepository(runtime.db_path), expected_cadence=CADENCE
+    )
+    assert restarted.current(now=NOW) == state
+    _run(restarted, reader)
+    assert reader.cumulative_calls == 1
+    later = NOW + CADENCE
+    reader.cumulative = None  # trusted Reader observed order rollover
+    reader.capture = replace(
+        reader.capture,
+        scan_started_at=later - timedelta(seconds=1),
+        scan_completed_at=later,
+        rows=tuple(replace(row, observed_at=later) for row in reader.capture.rows),
+    )
+    assert not _run(restarted, reader, later).errors
+    current = restarted.current(now=later)
+    assert current.quantity == 5 and current.selected.provider == "CURRENT_DAY_ORDERS"
+    assert len(current.evidence) == 2
+    view = CurrentSalesQueryService(runtime).read_all(
+        platform_name=SCOPE.platform_name, now=later, expected_cadence=CADENCE
+    )
+    assert sum(group.quantity for group in view.groups) == 5
+    assert _inventory(runtime) == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"date_basis": "PAGE_TITLE_AND_CLOCK"},
+        {"date_evidence_sha256": ""},
+        {"scope_complete": False},
+        {"unit": "枝"},
+        {"rows": (), "end_marker": "NO_MORE"},
+        {"rows": (CurrentTradeDaySalesRow("合成玫瑰甲", "A级", True),)},
+        {"rows": (CurrentTradeDaySalesRow("合成玫瑰甲", "A级", 1),) * 2},
+    ],
+)
+def test_unqualified_capture_never_becomes_zero_or_falls_back_to_orders(
+    tmp_path, change
+):
+    runtime, _, service = _runtime(tmp_path)
+    reader = CumulativeReader()
+    reader.cumulative = replace(reader.cumulative, **change)
+    _run(service, reader)
+    assert service.current(now=NOW).quantity is None
+    assert reader.calls == 0
+    with closing(runtime.connect_read()) as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM automation_run_events WHERE event_type=?",
+                (SALES_OBSERVATION_EVENT,),
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_ack_loss_preserves_committed_observation_without_repeat_read(tmp_path):
+    runtime, _, service = _runtime(tmp_path)
+    reader = CumulativeReader()
+    reader.ack_failure = True
+    _run(service, reader)
+    assert service.current(now=NOW).quantity == 7
+    _run(CurrentSalesRecoveryService(runtime, expected_cadence=CADENCE), reader)
+    assert reader.cumulative_calls == 1
+
+
+def test_live_claim_concurrent_replay_conflict_fencing_and_corruption(tmp_path):
+    runtime, repository, service = _runtime(tmp_path)
+    reader = CumulativeReader()
+    # Intercept the existing handler's live lease, without an alternate writer.
+    captures = []
+    original = reader.read_current_trade_day_sales_read_only
+
+    def read(request):
+        run = repository.get_run(request.automation_run_id)
+        from app.automation_models import AutomationRunClaim
+
+        claim = AutomationRunClaim(
+            run, run.lease_owner, run.lease_version, run.lease_expires_at, False
+        )
+        captures.append(claim)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda _: import_current_sales_capture(
+                        runtime, reader.cumulative, claim=claim, now=NOW
+                    ),
+                    range(2),
+                )
+            )
+        assert results[0] == results[1]
+        with pytest.raises(ValueError, match="different content"):
+            import_current_sales_capture(
+                runtime,
+                replace(
+                    reader.cumulative,
+                    rows=(CurrentTradeDaySalesRow("合成玫瑰甲", "A级", 8),),
+                ),
+                claim=claim,
+                now=NOW,
+            )
+        return original(request)
+
+    reader.read_current_trade_day_sales_read_only = read
+    outcome = _run(service, reader)
+    assert not outcome.errors
+    assert service.current(now=NOW).quantity == 7
+    with pytest.raises(AutomationLeaseLostError):
+        import_current_sales_capture(
+            runtime, reader.cumulative, claim=captures[0], now=NOW
+        )
+    with closing(runtime.connect_write()) as connection, connection:
+        events = connection.execute(
+            "SELECT * FROM automation_run_events WHERE event_type=?",
+            (SALES_OBSERVATION_EVENT,),
+        ).fetchall()
+        assert len(events) == 1
+        payload = json.loads(events[0]["payload_json"])
+        payload["observation"]["rows"][0]["quantity"] = 99
+        connection.execute(
+            "UPDATE automation_run_events SET payload_json=? WHERE event_id=?",
+            (json.dumps(payload), events[0]["event_id"]),
+        )
+    state = service.current(now=NOW)
+    assert state.quantity is None and state.rejected_sources
+
+
+def test_verified_empty_and_cross_cutoff_do_not_reuse_yesterday(tmp_path):
+    runtime, repository, service = _runtime(tmp_path)
+    reader = CumulativeReader()
+    reader.cumulative = replace(reader.cumulative, rows=(), end_marker="TRUSTED_EMPTY")
+    _run(service, reader)
+    assert service.current(now=NOW).quantity == 0
+    next_day = NOW + timedelta(hours=2)
+    assert service.current(now=next_day).quantity is None
+    # An old observation cannot be bound to the next day's live claim.
+    _run(service, reader, next_day)
+    assert service.current(now=next_day).quantity is None
+    assert any(
+        run.run_status == AutomationRunStatus.FAILED for run in repository.list_runs()
+    )
+
+
+def test_frozen_current_and_historical_closing_use_separate_reader_methods(tmp_path):
+    runtime, _, service = _runtime(tmp_path)
+    before = _inventory(runtime)
+    now = NOW + timedelta(hours=2)
+    closing_service = DailyClosingService(runtime)
+    closing_service.install_jobs(now=now)
+    reader = CumulativeReader()
+    reader.cumulative = _capture(now)
+    reader.capture = replace(
+        reader.capture,
+        scan_started_at=now - timedelta(seconds=1),
+        scan_completed_at=now,
+        rows=tuple(replace(row, observed_at=now) for row in reader.capture.rows),
+    )
+    assert not _run(service, reader, now).errors
+    assert reader.cumulative_calls == 1 and reader.calls == 1
+    assert service.current(now=now).quantity == 7
+    assert service.current(
+        now=now
+    ).scope.platform_trade_date == SCOPE.platform_trade_date + timedelta(days=1)
+    history = closing_service.view(SCOPE.platform_trade_date)
+    assert len(history["history"]) == 1 and history["history"][0]["quantity"] == 5
+    assert _inventory(runtime) == before

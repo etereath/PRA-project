@@ -1,7 +1,7 @@
 """Read current sales evidence without Settlement or inventory side effects.
 
-The persisted order source is usable today. Frozen-period capture is deliberately
-not wired until its page/date/completeness contract has real READ_ONLY evidence.
+Both sources must pass their persisted date, completeness and content contracts.
+The frozen-period Reader still needs field qualification before live activation.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from app.services.order_observation import (
     order_batch_content_sha256,
 )
 from app.services.product_mapping import CompiledProductMappings, normalize_mapping_text
+from app.services.current_sales_observation import SALES_OBSERVATION_EVENT, qualify_sales_event
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +137,21 @@ class _QualifiedOrders:
     received_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class _QualifiedCumulative:
+    observation: dict
+    source_ref: str
+    content_sha256: str
+    received_at: datetime
+
+
+def _source_dimensions(source):
+    if isinstance(source, _QualifiedCumulative):
+        return tuple((row["platform_product_name"], row["grade"]) for row in source.observation["rows"])
+    return tuple((normalize_mapping_text(item.platform_product_name), normalize_mapping_text(item.grade))
+                 for item in source.batch.items)
+
+
 def select_current_sales(
     scope: CurrentSalesScope,
     observations: Iterable[DirectSalesEvidence],
@@ -190,7 +206,7 @@ def select_current_sales(
 
 
 class CurrentSalesQueryService:
-    """Rebuild aggregate current sales from immutable, qualified order batches.
+    """Rebuild current sales from qualified orders and cumulative observations.
 
     No new projection table, no account dimension, and no current-SKU mapping
     shortcut: imported SKU labels alone do not prove whole-day attribution.
@@ -235,12 +251,9 @@ class CurrentSalesQueryService:
         )
         dimensions = sorted(
             {
-                (
-                    normalize_mapping_text(item.platform_product_name),
-                    normalize_mapping_text(item.grade),
-                )
+                dimensions
                 for source in admitted
-                for item in source.batch.items
+                for dimensions in _source_dimensions(source)
             }
         )
         total = _select_orders(
@@ -286,7 +299,7 @@ class CurrentSalesQueryService:
             raise ValueError("order quantity unit is only qualified for Mayi Huatuan")
         if expected_cadence <= timedelta(0):
             raise ValueError("provider expected cadence must be positive")
-        admitted: list[_QualifiedOrders] = []
+        admitted: list[_QualifiedOrders | _QualifiedCumulative] = []
         rejected: list[tuple[str, str]] = []
         with closing(self.runtime.connect_read()) as connection:
             # Date policy, batch metadata and rows share one SQLite snapshot.
@@ -331,6 +344,28 @@ class CurrentSalesQueryService:
                     rejected.append((ref, "SOURCE_NOT_YET_AVAILABLE"))
                     continue
                 admitted.append(observation)
+            cumulative_events = connection.execute(
+                """SELECT e.* FROM automation_run_events e JOIN automation_runs r ON r.run_id=e.run_id
+                   WHERE e.event_type=? AND r.platform_name=? AND r.platform_trade_date=?""",
+                (SALES_OBSERVATION_EVENT, platform_name, scope.platform_trade_date.isoformat()),
+            ).fetchall()
+            counts = {}
+            for event in cumulative_events:
+                counts[event["run_id"]] = counts.get(event["run_id"], 0) + 1
+            for event in cumulative_events:
+                ref = event["event_id"]
+                try:
+                    if counts[event["run_id"]] != 1:
+                        raise ValueError("duplicate cumulative source for one run")
+                    value, digest = qualify_sales_event(connection, event, time_service=time_service)
+                    received = _timestamp(event["created_at"])
+                except (ValueError, TypeError, KeyError, ArithmeticError):
+                    rejected.append((ref, "SOURCE_NOT_QUALIFIED"))
+                    continue
+                if received > current:
+                    rejected.append((ref, "SOURCE_NOT_YET_AVAILABLE"))
+                    continue
+                admitted.append(_QualifiedCumulative(value, ref, digest, received))
             mapping = (
                 _stable_mapping_context(self.runtime, connection, start)
                 if include_mapping
@@ -560,6 +595,16 @@ def _qualify_order_batch(
 
 
 def _order_evidence(source, scope, coverage_started_at, expected_cadence):
+    if isinstance(source, _QualifiedCumulative):
+        observation = source.observation
+        quantity = sum(row["quantity"] for row in observation["rows"]
+                       if scope.platform_product_name is None or
+                       (row["platform_product_name"], row["grade"]) == (scope.platform_product_name, scope.grade))
+        return DirectSalesEvidence(
+            scope, "CURRENT_TRADE_DAY_SALES", quantity,
+            _timestamp(observation["coverage_started_at"]),
+            _timestamp(observation["scan_started_at"]), _timestamp(observation["scan_completed_at"]),
+            source.received_at, expected_cadence, source.source_ref, source.content_sha256)
     batch = source.batch
     matched = tuple(
         item

@@ -20,6 +20,7 @@ from app.adapters.mayi_huatuan_order import (
     MAYI_HUATUAN_PLATFORM,
     MayiHuatuanOrderPageReader,
     MayiHuatuanOrderReadOnlyAdapter,
+    OrderReadOnlyRequest,
 )
 from app.automation_models import (
     AutomationCycleResult,
@@ -39,6 +40,11 @@ from app.services.automation import (
     ORDER_SCAN,
 )
 from app.services.current_sales import CurrentSalesQueryService, CurrentSalesState
+from app.services.current_sales_observation import (
+    CURRENT_SALES_ORDER_JOB_ID,
+    CurrentTradeDaySalesCapture,
+    import_current_sales_capture,
+)
 from app.services.operational_time import OperationalTimeService
 from app.services.order_observation import OrderObservationImporter
 from app.services.order_scan_automation import (
@@ -49,7 +55,7 @@ from app.services.product_mapping import CompiledProductMappings
 
 
 RECOVERY_JOB_ID = "AUTOMATION-CURRENT-SALES-RECOVERY"
-ORDER_JOB_ID = "AUTOMATION-CURRENT-SALES-ORDER"
+ORDER_JOB_ID = CURRENT_SALES_ORDER_JOB_ID
 REQUEST_EVENT = "CURRENT_SALES_RECOVERY_REQUESTED"
 OBSERVATION_EVENT = "CURRENT_SALES_OBSERVATION_REQUESTED"
 HEALTH_SOURCE = "CURRENT_SALES_HEALTH"
@@ -504,6 +510,28 @@ class CurrentSalesRecoveryService:
                     AutomationRunStatus.SKIPPED, error_code="CURRENT_FACT_ALREADY_FRESH"
                 )
             try:
+                # An opt-in trusted Reader selects the provider from observed
+                # page state. None means order rollover, never a guessed zero.
+                read_cumulative = getattr(reader, "read_current_trade_day_sales_read_only", None)
+                if callable(read_cumulative):
+                    target = context.bind_order_scan_target_trade_date(run.platform_trade_date)
+                    wait_callback = getattr(reader, "set_wait_callback", None)
+                    if callable(wait_callback):
+                        wait_callback(context.heartbeat)
+                    try:
+                        capture = read_cumulative(OrderReadOnlyRequest(
+                            "READ_ONLY", run.run_id, f"CURRENT-SALES-{run.run_id}", run.platform_name, target))
+                        if capture is not None:
+                            if not isinstance(capture, CurrentTradeDaySalesCapture):
+                                raise ValueError("invalid current sales Reader result")
+                            digest = import_current_sales_capture(self.runtime, capture, claim=context.claim, now=clock())
+                            acknowledge = getattr(reader, "acknowledge_last_result", None)
+                            if callable(acknowledge):
+                                acknowledge()
+                            return AutomationRunOutcome(AutomationRunStatus.SUCCESS, output_manifest_sha256=digest)
+                    finally:
+                        if callable(wait_callback):
+                            wait_callback(None)
                 return order(run, context)
             except ConfirmedCalibrationFailure as exc:
                 return AutomationRunOutcome(

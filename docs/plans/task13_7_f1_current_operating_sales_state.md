@@ -232,3 +232,16 @@ Reader 必须由受信任的本地 composition 注入 `main(current_sales_reader
 允许字段证据保存在 Git 外 `D:\PRA_Runtime\f1_uia_exploration\20261004`。发现记录 `uia-discovery-20261004.json` SHA-256 为 `31a01063a706a167ee06fc55f378472e6f69cee69230a8e3cde5e3aec75dbf54`；不保存凭据、完整 URI、买家信息或订单号到采集 JSON，真实经营明细不进入 Git。
 
 本轮没有新增正式冻结期 Adapter/Importer 或合格自动 UIA Reader。实读订单在隔离 Runtime 的正式链回放见 F2 计划第 13 节；新日仍没有正式来源，结果为未知/S3，已验证不能以旧日订单填充或宣称当前链成功。下一实现责任仍在本会话：取得 18:00 重置与订单 rollover 的来源接管证据后确定冻结期持久合同，完成真实 Reader 和 Web 同源闭环。当前实机结果为 **部分证据通过 / 当前销售业务链未通过**，不是整包验收通过。
+
+## 16. 累计观察的正式持久输入与同源接管（2026-10-04）
+
+用户继续推进后，先补齐不依赖猜测平台日期的正式输入通路。具体事故是：把冻结页累计量写成订单会伪造订单时间/金额并污染历史事实，只留内存又会在重启后丢失。现有订单 Importer 的订单 DTO 不能承担累计事实；现有 Automation 事件可以保存完整白名单内容、摘要和 Run 绑定。因此增加 `current_sales_observation.py` 的输入 DTO、规范化、导入/复核函数，复用 Run 事件账本，没有新表、迁移、Service、调度器、account/page identity 维度或平台写。
+
+- `CurrentTradeDaySalesCapture` 只承载目标交易日、采集区间、品种/等级/累计数量、单位、完整性/尾标及日期/页面证据摘要，不制造订单字段。现阶段只接收已验证日期基准 `EXPLICIT_PAGE_DATE` 或 `VERIFIED_CUTOFF_RESET`。摘要只是可信 Reader 已完成资格核验的引用，不能单凭哈希证明日期语义；页面标题和宿主时钟不是合格基准。上一节实读页面没有显式日期且未取得 reset 证明，**仍未被提升为合格事实**。
+- 导入在 `BEGIN IMMEDIATE` 中重新验证 live claim、固定 F1 子 Job、平台/目标交易日/TimePolicy 和既有目标绑定；采集开始、结束与接收必须属于同一交易日。只接受扎、完整范围、严格非负整数及不重复的标准化品种等级。空集合须有可信空标记，缺失/部分页不补零。一个 Run 只保存一份事实，规范内容相同则精确重放，不同则拒绝；事件保存完整事实而不是只记“采集成功”。
+- 同源查询在原 SQLite 快照内读取订单和累计事件，重建内容摘要/日期/Run 绑定，重复或损坏来源拒绝。两者统一使用原 selector、粒度聚合、freshness、SKU 归属和 Health；较新的订单累计值接管，不相加。旧累计证据仍保留，跨日不复用。
+- 隔离宿主可选调用可信 Reader 的 `read_current_trade_day_sales_read_only(request)`。返回合格 Capture 则导入累计事实；返回 `None` 表示 Reader 根据实际页面确认可走原订单读取，交回既有 Handler。无该方法的 Reader 保持订单路径。错误/不合格 Capture 直接失败，不静默换成订单或零。沿用等待 heartbeat、lease、ACK 和 Recovery；已导入后 ACK 丢失不抹掉事实。Closing 始终使用历史订单方法，不调用累计入口。
+
+新增测试针对生产风险是累计事实重复落库、失效 claim 越权落库、错误日期/部分页被当零，以及同宿主中污染旧日 Closing；此前只有纯 selector 的合成累计对象，不能证明持久化和宿主接线。复用既有 Runtime、Reader、映射、库存和 Web/Supply 夹具，新建一个聚焦测试文件。首批累计链及原查询文件 **30 passed（26.59 秒）**；追加新日累计/旧日 Closing 共存及直接 Recovery/Supply 回归 **6 passed（16.01 秒）**。共四文件、36个不同用例通过，无失败复跑，未运行完整回归/CI。新增文件格式化前后 AST 一致，目标 Ruff、严格 UTF-8/中文回读和 diff 检查通过。
+
+本批为 **CUMULATIVE INPUT IMPLEMENTED / TARGETED PASS**，不是实机日期资格通过。尚待真实 UIA Reader 解析/采集、冻结页 reset 与订单 rollover 资格证据及实际同源页面旅程；没有启用 stock CLI、生产服务、迁移真实 Runtime、发送通知、写平台、推送或执行 F3 authority 切换。下一实现责任仍在本会话。
