@@ -123,3 +123,22 @@ F2 不裁决唯一 physical/accounting event，不把 Closing、累计销量、S
 ### 仍未取得的证据
 
 没有实际 UIA Reader/冻结页面/purchase_sequence/date-reset 的新现场证据，没有浏览器视觉验收，也未运行完整跨日故障矩阵或完整回归；完整 Gate 仍待相应授权和证据。stock CLI 缺少合格 Reader 时仍在打开 Runtime 前拒绝，不以 fixture 宣称真实采集可用。F3 统一 authority cutover 与 S3 强制退役继续必做；当前没有 push、部署、生产迁移、真实通知或平台写。
+
+## 13. 实读订单与隔离 Closing 回放（2026-10-04）
+
+用户授权实机验收后，基于 `bf93d38` 通过微信小程序 UIA 读取两个历史交易日。其中一日需跨屏滚动，两日均核对实际日期、明细数量/金额和“没有更多了”；复购序号可读。现场边界及冻结页发现统一记在 [F1 计划第 15 节](task13_7_f1_current_operating_sales_state.md#15-冻结期-uia-实读增量2026-10-04)。未改变真实平台数据。
+
+为验证新证据可进入既有链，复用当前 `_runtime`、库存快照和正式 Adapter/Importer/Closing，在 Git 外创建独立 SQLite，用只读本地 capture 回放，不把回放类宣称为实时 Reader。执行一次约 10 秒通过，无失败复跑：自动 Closing 锁定目标旧日 → 重建服务不再读取该日 → 管理员 Service 入口维护更早历史日 → 合格来源锁定，复购序号完整保留，库存快照不变。没有提供虚假主数据映射；订单品种等级事实保留，SKU 归属仍未证实。现有 Web 登录/CSRF 证据继续复用，本轮未重做浏览器或 HTTP 验收。
+
+新交易日没有实读订单 capture，回放 Reader 明确拒绝该请求；正式查询保持新日未知/S3，未被旧日成功 Closing 污染。这证明历史链隔离有效，同时是当前销售端到端尚未成功的明确结果，不能计为 F1/F2 跨日完整旅程通过。实际采集发生于 20:00 后，19:00 定时触发、18:00 reset、订单 rollover 接管仍仅有既有离线证据或待现场证据。
+
+本地目录 `D:\PRA_Runtime\f1_uia_exploration\20261004` 的 UTF-8 采集文件已逐字回读；原始经营数值和隔离 Runtime 均不进入 Git。内容 SHA-256：
+
+| 文件 | SHA-256 |
+| --- | --- |
+| orders-20261004.json | a4e07890c682d51f6ddfbe2b8194aa763b40b30219690eb5ed30a24ab67c3ea2 |
+| orders-20261003.json | d3a2da6fdc31e1378c95788f0897b1e39d5b7551b7b49a732e2854d27f3460af |
+| replay_acceptance.py | ae02460a5aabadda465b3abb6478f396171c942f304fbfaf6895e80124d3ec00 |
+| replay-result.json | e1b23d6a53e71c58f90414765b7a115ec49273ea5b4c8976ccee2bde8a831118 |
+
+状态增量为 **REAL UIA EVIDENCE / ISOLATED CLOSING REPLAY PASS，整包未通过**。剩余直接依赖是合格自动 Reader、冻结期持久输入和实际跨日接管；没有生产迁移、部署、通知发送、平台写、完整回归或 CI。下一施工责任仍在本会话，不启动无人值守等待任务。
