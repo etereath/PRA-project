@@ -265,4 +265,20 @@ Reader 必须由受信任的本地 composition 注入 `main(current_sales_reader
 
 负责人在本会话明确确认：“我已经人工确认0点就是今日供应的重置的时间”。据此将**首页今日供应于 Asia/Shanghai 00:00 重置**记为人工确认的平台事实，不再作为未知项。该确认对象是“今日供应”；没有确认“明日备货”的重置或累计覆盖区间，也没有确认订单页接管时刻，因此不改变18:00经营交易日 TimePolicy，不将备货页直接提升为合格新日销量来源。
 
-本次零点前定时核验遇到小程序登录页，未取得业务基线；用户恢复登录后取得的零点后观察只证明页面恢复可读及订单默认日期已进入10月6日。相关记录保存在 Git 外 `D:\PRA_Runtime\f1_uia_exploration\20261005\midnight-20261006-blocked.json` 和 `20261006\midnight-login-recovered.json`，不能补称为 Agent 已连续观察到重置。既有定时任务继续仅为未确认的明日备货与订单接管补证，后续不重复要求负责人证明今日供应零点重置。
+本次零点前定时核验遇到小程序登录页，未取得业务基线；用户恢复登录后取得的零点后观察只证明页面恢复可读及订单默认日期已进入10月6日。相关记录保存在 Git 外 `D:\PRA_Runtime\f1_uia_exploration\20261005\midnight-20261006-blocked.json` 和 `20261006\midnight-login-recovered.json`，不能补称为 Agent 已连续观察到重置。随后用户明确取消定时任务，`automation` 已删除；不再等待下一边界或自行恢复定时核验，不重复要求负责人证明今日供应零点重置。
+
+## 19. 有界订单 Reader 与实读零销量链（2026-10-06）
+
+用户要求推进至实际依赖阻断。纯解析器无法负责目标日期选择后的稳定回读、采集期间 lease heartbeat 和完整扫描退出；因此在原 `mayi_huatuan_uia.py` 中补齐 `MayiHuatuanOrderUiaReader`，复用正式 Order Reader/Capture、Adapter、Importer 和 Automation claim，不增加持久表、Queue、daemon、账号或页面认证层。可信本地 UI port 负责导航、每次新抓取和真实滚动；Reader 负责 READ_ONLY/平台/目标日校验、禁止并发重入、时间与观察/滚动次数上限、两次稳定文档、相邻重叠、汇总与明细及尾标，长 port 调用回到 Reader 后也检查时间预算。失效 claim、登录页、旧快照、日期仍不可用、部分页或 UI 异常都不能返回零；port 异常只保留固定错误码，不公开原始字段或 URI。
+
+通过受支持的 `@oai/sky` 实际将已知非空历史订单切换到明确选中的10月6日，回读两次原生文档一致。当前空订单资格限定为完整活动文档内唯一“暂无订单”，数量/金额/买家/均价全部为零、单位扎，且没有订单卡片或加载/错误文案。后台保留的登录文档不用于判断当前登录状态；空态资格也不扩展到明日备货。
+
+实读空页进入新 Reader → 正式 Adapter/Importer → 隔离 Automation → 当前查询，得到 **CONFIRMED 零销量 / S0**；重建服务复用持久来源，认证后的今日/质量页回读一致，库存未变。与上一日非空日结同 Runtime 的进一步回放见 [F2 第16节](task13_7_f2_trade_day_operating_cycle.md#16-实读新旧日的同-runtime-隔离组合2026-10-06)。这更新的是该明确日期范围的实读快照回放证据，不改写第15/17节当时缺新日来源的失败结果，也不是现场跨零点连续验收。
+
+新增测试针对错选日期或旧文档被当作新日零、未知空态被误判、claim 丢失后继续滚动、无上限等待及重启重复采集的风险；扩展原 UIA/宿主 fixture，并通过实际 `main(current_sales_reader=...)` 验证宿主入口。三个测试文件内 **50个不同定向用例有通过证据**，累计 pytest 约14秒；没有全量回归或 CI。保存快照的两次隔离回放是额外的限定业务证据，不计入 pytest 数量；完整 Gate 尚未完成。
+
+Git 外证据目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：初次样本 `order-reader-snapshots.json` SHA-256 `f95d4103b680c4ca536870385ddcbcbfcc2d8f87855f46400103063ba5007ada`；单日回放脚本 `reader-live-snapshot-acceptance.py` SHA-256 `9a60e30be3454d9714e5abad54225712a59ab441345fbbaa73ef37faad68d7fb`；结果 `reader-live-snapshot-result.json` SHA-256 `d80e0b7f37e408d8a1d17a4b54d3f6067a8336d99523f9bb3b74bb3d21be4055`。仅保存允许字段、实际读取时间和脱敏临时序号，没有凭据、完整 URI、买家资料或真实订单号；真实经营数据不进入 Git。
+
+当前状态为 **ORDER READER CONTROL IMPLEMENTED / SAVED REAL UIA CURRENT ZERO REPLAY PASS**。本机 `@oai/sky` 可在 Codex `node_repl` 交互工具中使用，但独立 Node 进程无法解析该包，后台 Python 也没有已接入的 UIA port；接口和回放 port 不能宣称是真实后台驱动。stock CLI 继续在缺可信 Reader 时于打开 Runtime 前拒绝，URI 自动启动/登录及无人值守桌面接线未完成。“明日备货”的交易日和累计覆盖区间仍没有合格证据，今日供应零点重置不能代替它；订单可选择新日的首次时刻也未证实。多商品订单、多屏冻结页仍不扩展到未观察布局。
+
+下一施工仍由本会话 F1/F2 实施者承担：有受支持的后台 UIA 接入后完成真实 port；取得明日备货日期/覆盖资格后完成累计 Reader 和实际接管。依赖不具备时保持明确缺失，复用现有人工恢复入口，不假填日期、不导入不合格累计事实、不自行启用生产或扩大真实操作授权。定时任务维持取消，没有推送、部署、真实 Runtime 修改、通知发送、平台写或 F3 authority 切换。

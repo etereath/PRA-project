@@ -305,6 +305,41 @@ def test_host_runs_restarts_and_retains_existing_pause(tmp_path, monkeypatch):
     assert_read_only(runtime)
 
 
+def test_host_accepts_bounded_uia_reader_and_reuses_source_after_restart(
+    tmp_path, monkeypatch
+):
+    from app.services.operational_time import OperationalTimeService
+    from tests.test_mayi_huatuan_uia import (
+        ScriptedOrderPort,
+        _empty_order_tokens,
+        _tree,
+    )
+
+    host_args(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        RuntimeMasterDataProvider,
+        "snapshot",
+        lambda self: SimpleNamespace(mappings=_mappings()),
+    )
+    tokens = _empty_order_tokens()
+    tokens[1] = OperationalTimeService().classify(NOW).platform_trade_date.isoformat()
+    tree = _tree(tokens)
+    port = ScriptedOrderPort([tree, tree])
+    port.now = NOW
+    reader = port.reader()
+    assert host.main(current_sales_reader=reader, clock=lambda: port.now) == 0
+    assert host.main(current_sales_reader=reader, clock=lambda: port.now) == 0
+    from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
+
+    runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
+    service = CurrentSalesRecoveryService(runtime, expected_cadence=CADENCE)
+    assert service.current(now=port.now).quantity == 0 and port.observations == 2
+    heartbeat = json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))
+    assert heartbeat["status"] == "STOPPED"
+    assert heartbeat["platform_write_handlers_registered"] is False
+    assert_read_only(runtime)
+
+
 @pytest.mark.parametrize("blocker", ["reader", "legacy_flag", "legacy_job", "lock"])
 def test_host_fail_closed_before_read_or_legacy_dispatch(
     tmp_path, monkeypatch, blocker

@@ -8,9 +8,12 @@ import pytest
 from app.adapters.mayi_huatuan_order import (
     MayiHuatuanOrderReadOnlyAdapter,
     MAYI_HUATUAN_PLATFORM,
+    OrderReadOnlyRequest,
 )
 from app.adapters.mayi_huatuan_uia import (
     MayiHuatuanOrderUiaScan,
+    MayiHuatuanOrderUiaReader,
+    OrderUiaSnapshot,
     UiaReadError,
     parse_frozen_uia_page,
 )
@@ -249,3 +252,302 @@ def test_frozen_duplicate_dimensions_and_wrong_unit_are_rejected():
     tokens[6] = "20枝/箱"
     with pytest.raises(UiaReadError):
         parse_frozen_uia_page(_tree(tokens), observed_at=NOW)
+
+
+class ScriptedOrderPort:
+    def __init__(self, views):
+        self.views = iter(views)
+        self.now = NOW
+        self.elapsed = 0
+        self.opened = []
+        self.scrolls = 0
+        self.observations = 0
+        self.callback = None
+
+    def set_wait_callback(self, callback):
+        self.callback = callback
+
+    def open_order_date_read_only(self, target):
+        self.opened.append(target)
+
+    def observe_order_page(self):
+        self.observations += 1
+        self.advance(0.5)
+        return OrderUiaSnapshot(next(self.views), self.now)
+
+    def scroll_orders_read_only(self):
+        self.scrolls += 1
+
+    def advance(self, seconds):
+        self.now += timedelta(seconds=seconds)
+        self.elapsed += seconds
+
+    def reader(self, **kwargs):
+        return MayiHuatuanOrderUiaReader(
+            self,
+            clock=lambda: self.now,
+            monotonic=lambda: self.elapsed,
+            sleeper=self.advance,
+            **kwargs,
+        )
+
+
+def _read_request(day=DAY):
+    return OrderReadOnlyRequest(
+        "READ_ONLY", "synthetic-run", "synthetic-batch", MAYI_HUATUAN_PLATFORM, day
+    )
+
+
+def test_reader_waits_for_navigation_then_collects_stable_overlapping_views():
+    first = _tree(_header() + _card("90001", 1, "4"))
+    last = _tree(
+        _header() + _card("90001", 1, "4") + _card("90002", 2, "8") + ["没有更多了"]
+    )
+    port = ScriptedOrderPort([_tree(["正在加载"]), first, first, last, last])
+    reader = port.reader()
+    heartbeats = []
+    reader.set_wait_callback(lambda: heartbeats.append(port.elapsed) or True)
+    capture = reader.read_orders_read_only(_read_request())
+    assert port.opened == [DAY] and port.scrolls == 1 and port.observations == 5
+    assert capture.scan_started_at == NOW and capture.scan_completed_at == port.now
+    assert sum(row.order_qty for row in capture.rows) == 3
+    assert capture.scroll_progress_verified and len(heartbeats) >= 5
+    reader.set_wait_callback(None)
+    assert port.callback is None
+
+
+def _empty_order_tokens():
+    tokens = _header(0, "0") + ["暂无订单"]
+    tokens[3] = "0.00"
+    tokens[5] = "0"
+    return tokens
+
+
+def test_reader_only_qualifies_stable_explicit_date_and_zero_summary_empty():
+    tree = _tree(_empty_order_tokens())
+    port = ScriptedOrderPort([tree, tree])
+    capture = port.reader().read_orders_read_only(_read_request())
+    assert capture.trusted_empty_marker_visible and not capture.rows
+    assert not capture.no_more_marker_visible and port.scrolls == 0
+    adapter = MayiHuatuanOrderReadOnlyAdapter(
+        None, operational_time=OperationalTimeService()
+    )
+    batch = adapter.from_capture(
+        capture,
+        observation_batch_id="empty-uia",
+        automation_run_id="synthetic-run",
+        platform_name=MAYI_HUATUAN_PLATFORM,
+        requested_platform_trade_date=DAY,
+    )
+    assert batch.batch_status == "ACCEPTED" and batch.end_marker_kind == "TRUSTED_EMPTY"
+
+
+@pytest.mark.parametrize(
+    "field", ["quantity", "amount", "buyers", "unit", "row", "loading", "error"]
+)
+def test_reader_empty_with_conflicting_summary_or_rows_is_rejected(field):
+    tokens = _empty_order_tokens()
+    if field == "quantity":
+        tokens[8] = "1"
+    elif field == "amount":
+        tokens[11] = "1.00"
+    elif field == "buyers":
+        tokens[5] = "1"
+    elif field == "unit":
+        tokens[9] = "箱"
+    elif field == "row":
+        tokens = tokens[:-1] + _card("90001", 1, "4") + ["暂无订单"]
+    else:
+        tokens = ["加载中" if field == "loading" else "请求失败"] + tokens
+    tree = _tree(tokens)
+    with pytest.raises(UiaReadError, match="EMPTY_UNQUALIFIED"):
+        ScriptedOrderPort([tree, tree]).reader().read_orders_read_only(_read_request())
+
+
+def test_reader_wrong_date_stops_at_budget_without_zero_or_scroll():
+    tree = _tree(_empty_order_tokens())
+    port = ScriptedOrderPort([tree] * 4)
+    with pytest.raises(UiaReadError, match="DATE_UNAVAILABLE"):
+        port.reader(max_observations=4).read_orders_read_only(
+            _read_request(DAY + timedelta(days=1))
+        )
+    assert port.scrolls == 0 and port.observations == 4
+
+
+def test_reader_lost_claim_stops_before_navigation_and_can_retry_later():
+    tree = _tree(_empty_order_tokens())
+    port = ScriptedOrderPort([tree, tree])
+    reader = port.reader()
+    reader.set_wait_callback(lambda: False)
+    with pytest.raises(UiaReadError, match="CLAIM_LOST"):
+        reader.read_orders_read_only(_read_request())
+    assert not port.opened and port.observations == 0
+    reader.set_wait_callback(None)
+    assert reader.read_orders_read_only(_read_request()).trusted_empty_marker_visible
+
+
+def test_reader_stale_snapshot_and_login_are_never_admitted():
+    port = ScriptedOrderPort([])
+    port.observe_order_page = lambda: OrderUiaSnapshot(
+        _tree(_empty_order_tokens()), NOW - timedelta(seconds=1)
+    )
+    with pytest.raises(UiaReadError, match="SNAPSHOT_STALE"):
+        port.reader().read_orders_read_only(_read_request())
+    login = _tree(["欢迎使用蚂蚁花团供应商端", "请输入您的密码"])
+    with pytest.raises(UiaReadError, match="LOGIN_REQUIRED"):
+        ScriptedOrderPort([login]).reader().read_orders_read_only(_read_request())
+
+
+def test_reader_retained_login_document_does_not_override_active_order_page():
+    tree = _tree(
+        _empty_order_tokens(), background=["欢迎使用蚂蚁花团供应商端", "请输入您的密码"]
+    )
+    assert (
+        ScriptedOrderPort([tree, tree])
+        .reader()
+        .read_orders_read_only(_read_request())
+        .trusted_empty_marker_visible
+    )
+
+
+def test_reader_write_request_and_wrong_platform_never_open_ui():
+    from dataclasses import replace
+
+    port = ScriptedOrderPort([])
+    for request in (
+        replace(_read_request(), execution_mode="WRITE"),
+        replace(_read_request(), platform_name="other"),
+    ):
+        with pytest.raises(UiaReadError, match="REQUEST_SCOPE_INVALID"):
+            port.reader().read_orders_read_only(request)
+    assert not port.opened
+
+
+def test_reader_partial_page_and_lost_claim_during_read_stop_before_more_actions():
+    tree = _tree(_header() + _card("90001", 3, "12"))
+    port = ScriptedOrderPort([tree, tree])
+    with pytest.raises(UiaReadError, match="SCROLL_LIMIT"):
+        port.reader(max_scrolls=0).read_orders_read_only(_read_request())
+    assert port.scrolls == 0
+    port = ScriptedOrderPort([tree, tree])
+    reader = port.reader()
+    reader.set_wait_callback(lambda: port.observations < 1)
+    with pytest.raises(UiaReadError, match="CLAIM_LOST"):
+        reader.read_orders_read_only(_read_request())
+    assert port.observations == 1 and port.scrolls == 0
+
+
+def test_reader_port_failure_is_sanitized_and_does_not_keep_read_lock():
+    port = ScriptedOrderPort([])
+
+    def failed_open(target):
+        raise RuntimeError("synthetic-secret-uri")
+
+    port.open_order_date_read_only = failed_open
+    reader = port.reader()
+    for _ in range(2):
+        with pytest.raises(UiaReadError, match="^UIA_READER_PORT_FAILED$"):
+            reader.read_orders_read_only(_read_request())
+
+
+def test_reader_reentrant_call_is_rejected_before_second_navigation():
+    tree = _tree(_empty_order_tokens())
+    port = ScriptedOrderPort([tree, tree])
+    reader = port.reader()
+    original_open = port.open_order_date_read_only
+
+    def reentrant_open(target):
+        with pytest.raises(UiaReadError, match="ALREADY_READING"):
+            reader.read_orders_read_only(_read_request())
+        original_open(target)
+
+    port.open_order_date_read_only = reentrant_open
+    assert reader.read_orders_read_only(_read_request()).trusted_empty_marker_visible
+    assert port.opened == [DAY]
+
+
+def test_reader_port_call_exceeding_deadline_cannot_return_a_qualified_fact():
+    tree = _tree(_empty_order_tokens())
+    port = ScriptedOrderPort([tree])
+    observe = port.observe_order_page
+
+    def slow_observe():
+        port.advance(2)
+        return observe()
+
+    port.observe_order_page = slow_observe
+    with pytest.raises(UiaReadError, match="TIME_BUDGET_EXCEEDED"):
+        port.reader(max_seconds=1).read_orders_read_only(_read_request())
+    assert port.observations == 1 and port.scrolls == 0
+
+
+def test_uia_reader_empty_host_persists_zero_and_restarts_without_scanning(tmp_path):
+    from app.operations_web.app import create_application
+    from app.operations_web.composition import (
+        OperationsWebPaths,
+        OperationsWebSettings,
+        build_container,
+    )
+    from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
+    from app.services.current_sales_recovery import CurrentSalesRecoveryService
+    from tests.test_current_sales import CADENCE, NOW as business_now
+    from tests.test_current_sales_recovery import _runtime
+    from tests.test_daily_supply import _inventory
+    from tests.test_operations_web_read_models import _call_app, _login
+    from tests.test_order_observation import _mappings
+
+    runtime, _, service = _runtime(tmp_path)
+    inventory = _inventory(runtime)
+    tokens = _empty_order_tokens()
+    target = OperationalTimeService().classify(business_now).platform_trade_date
+    tokens[1] = target.isoformat()
+    tree = _tree(tokens)
+    port = ScriptedOrderPort([tree, tree])
+    port.now = business_now
+    reader = port.reader()
+    cycle = service.run_cycle(
+        reader=reader,
+        mappings_provider=_mappings,
+        clock=lambda: port.now,
+        owner_token="uia-isolated",
+        regular_observation=True,
+    )
+    assert not cycle.errors and port.opened == [target]
+    current = service.current(now=port.now)
+    assert current.quantity == 0 and current.quality == "CONFIRMED"
+    assert current.selected.provider == "CURRENT_DAY_ORDERS"
+    assert service.health(current, now=port.now).level == "S0"
+    restarted = CurrentSalesRecoveryService(
+        SQLiteRuntimeRepository(runtime.db_path), expected_cadence=CADENCE
+    )
+    assert restarted.current(now=port.now) == current
+    restarted.run_cycle(
+        reader=reader,
+        mappings_provider=_mappings,
+        clock=lambda: port.now,
+        owner_token="uia-isolated",
+        regular_observation=True,
+    )
+    assert port.observations == 2 and _inventory(runtime) == inventory
+    container = build_container(
+        OperationsWebSettings(
+            environment="development",
+            public_scheme="http",
+            cookie_secure=False,
+            admin_username="admin",
+            admin_password="synthetic-password",
+            paths=OperationsWebPaths(
+                runtime.db_path,
+                tmp_path / "products.xlsx",
+                tmp_path / "price.xlsx",
+                tmp_path / "listing.xlsx",
+                tmp_path / "queue",
+            ),
+        )
+    )
+    app = create_application(container, current_sales_expected_cadence=CADENCE)
+    app.queries.now_provider = lambda: port.now
+    cookie = _login(app, container)
+    for path in ("/today", "/database/quality"):
+        status, _, body = _call_app(app, path=path, cookie=cookie)
+        assert status == "200 OK" and "可信零销量" in body and "完整订单页" in body

@@ -1,6 +1,6 @@
-"""Parse the observed WeChat UIA layout without controlling the desktop.
+"""Read the observed WeChat UIA layout through a trusted read-only UI port.
 
-The driver owns navigation, stable observations and scrolling. Only the final
+The UI port owns navigation, fresh captures and scrolling. Only the final
 Page-Frame is parsed; concatenated window text is never a business input.
 Order identifiers live only inside one scan and are absent from capture DTOs.
 """
@@ -10,13 +10,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from threading import Lock
+from typing import Protocol
 
 from app.adapters.mayi_huatuan_order import (
     MayiHuatuanOrderPageCapture,
     MayiHuatuanOrderPageRow,
+    MAYI_HUATUAN_PLATFORM,
+    OrderReadOnlyRequest,
 )
 from app.services.current_sales_observation import (
     CurrentTradeDaySalesCapture,
@@ -26,6 +32,27 @@ from app.services.current_sales_observation import (
 
 class UiaReadError(ValueError):
     """Layout, navigation or completeness needs a fresh read; never means zero."""
+
+
+@dataclass(frozen=True, slots=True)
+class OrderUiaSnapshot:
+    tree: str
+    observed_at: datetime
+
+
+class OrderUiaReadOnlyPort(Protocol):
+    """Trusted desktop composition, with no product mutation operation.
+
+    open_order_date_read_only must navigate afresh and select the requested
+    date. It must not claim success based solely on clicking the date picker.
+    observe_order_page returns a newly captured UIA tree and capture time.
+    Scroll operates only inside the order list. Long port operations must
+    continue the host's wait callback when one is installed.
+    """
+
+    def open_order_date_read_only(self, target: date) -> None: ...
+    def observe_order_page(self) -> OrderUiaSnapshot: ...
+    def scroll_orders_read_only(self) -> None: ...
 
 
 def _tokens(tree):
@@ -250,6 +277,209 @@ class MayiHuatuanOrderUiaScan:
             self._pages > 1,
             rows,
         )
+
+
+class MayiHuatuanOrderUiaReader:
+    """Bounded order Reader for the existing Adapter/Automation contract.
+
+    UI navigation belongs to the injected local port. This class never starts
+    a desktop helper, opens a URI, logs in or derives a date for frozen sales.
+    It owns request scope, fresh/stable observations, scan completeness and
+    lease heartbeats; raw trees and transient order IDs remain in memory only.
+    """
+
+    def __init__(
+        self,
+        port: OrderUiaReadOnlyPort,
+        *,
+        max_seconds: float = 90,
+        poll_seconds: float = 0.25,
+        max_scrolls: int = 100,
+        max_observations: int = 500,
+        clock: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep,
+    ):
+        if not 0.1 <= poll_seconds <= 1 or not poll_seconds < max_seconds <= 300:
+            raise ValueError("UIA_READER_TIME_LIMIT_INVALID")
+        if type(max_scrolls) is not int or not 0 <= max_scrolls <= 199:
+            raise ValueError("UIA_READER_SCROLL_LIMIT_INVALID")
+        if type(max_observations) is not int or not 2 <= max_observations <= 1000:
+            raise ValueError("UIA_READER_OBSERVATION_LIMIT_INVALID")
+        self.port = port
+        self.max_seconds = max_seconds
+        self.poll_seconds = poll_seconds
+        self.max_scrolls = max_scrolls
+        self.max_observations = max_observations
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self.monotonic = monotonic
+        self.sleeper = sleeper
+        self._wait_callback = None
+        self._read_lock = Lock()
+
+    def set_wait_callback(self, callback: Callable[[], bool] | None):
+        self._wait_callback = callback
+        setter = getattr(self.port, "set_wait_callback", None)
+        if callable(setter):
+            self._port_call(lambda: setter(callback))
+
+    @staticmethod
+    def _port_call(operation):
+        try:
+            return operation()
+        except Exception:
+            # UI libraries can include account fields, URIs or raw page text.
+            raise UiaReadError("UIA_READER_PORT_FAILED") from None
+
+    def _heartbeat(self):
+        if self._wait_callback is not None and self._wait_callback() is False:
+            raise UiaReadError("UIA_READER_CLAIM_LOST")
+
+    def read_orders_read_only(self, request: OrderReadOnlyRequest):
+        if (
+            not isinstance(request, OrderReadOnlyRequest)
+            or request.execution_mode != "READ_ONLY"
+            or request.platform_name != MAYI_HUATUAN_PLATFORM
+            or type(request.requested_platform_trade_date) is not date
+            or not request.automation_run_id
+            or not request.observation_batch_id
+        ):
+            raise UiaReadError("UIA_READER_REQUEST_SCOPE_INVALID")
+        if not self._read_lock.acquire(blocking=False):
+            raise UiaReadError("UIA_READER_ALREADY_READING")
+        try:
+            return self._read(request)
+        finally:
+            self._read_lock.release()
+
+    def _read(self, request):
+        started_at = _time(self.clock())
+        deadline = self.monotonic() + self.max_seconds
+        remaining = [self.max_observations]
+        last_observed = [None]
+        self._heartbeat()
+        self._port_call(
+            lambda: self.port.open_order_date_read_only(
+                request.requested_platform_trade_date
+            )
+        )
+        scan = MayiHuatuanOrderUiaScan(request.requested_platform_trade_date)
+        for scroll_count in range(self.max_scrolls + 1):
+            snapshot, tokens = self._stable_order_view(
+                request.requested_platform_trade_date,
+                started_at,
+                deadline,
+                remaining,
+                last_observed,
+            )
+            if "暂无订单" in tokens:
+                if scroll_count or not self._qualified_empty(tokens):
+                    raise UiaReadError("UIA_ORDER_EMPTY_UNQUALIFIED")
+                return MayiHuatuanOrderPageCapture(
+                    request.requested_platform_trade_date,
+                    started_at,
+                    snapshot.observed_at,
+                    True,
+                    True,
+                    False,
+                    True,
+                    1,
+                )
+            scan.add_snapshot(
+                snapshot.tree,
+                observed_at=snapshot.observed_at,
+                after_scroll=scroll_count > 0,
+            )
+            if tokens[-1:] == ["没有更多了"]:
+                self._heartbeat()
+                return replace(scan.finish(), scan_started_at=started_at)
+            if scroll_count == self.max_scrolls:
+                raise UiaReadError("UIA_ORDER_SCROLL_LIMIT_EXCEEDED")
+            self._heartbeat()
+            self._port_call(self.port.scroll_orders_read_only)
+        raise UiaReadError("UIA_ORDER_SCAN_INCOMPLETE")
+
+    def _stable_order_view(
+        self, target, started_at, deadline, remaining, last_observed
+    ):
+        previous = None
+        while self.monotonic() < deadline and remaining[0] > 0:
+            self._heartbeat()
+            snapshot = self._port_call(self.port.observe_order_page)
+            remaining[0] -= 1
+            if self.monotonic() >= deadline:
+                raise UiaReadError("UIA_READER_TIME_BUDGET_EXCEEDED")
+            if not isinstance(snapshot, OrderUiaSnapshot):
+                raise UiaReadError("UIA_READER_SNAPSHOT_INVALID")
+            observed = _time(snapshot.observed_at)
+            if not started_at <= observed <= _time(self.clock()) or (
+                last_observed[0] is not None and observed <= last_observed[0]
+            ):
+                raise UiaReadError("UIA_READER_SNAPSHOT_STALE")
+            last_observed[0] = observed
+            try:
+                tokens = _tokens(snapshot.tree)
+            except UiaReadError:
+                tokens = []
+            if "欢迎使用蚂蚁花团供应商端" in tokens and "请输入您的密码" in tokens:
+                raise UiaReadError("UIA_READER_LOGIN_REQUIRED")
+            try:
+                selected = _next(tokens, "选择日期")
+            except UiaReadError:
+                selected = None
+            if selected == target.isoformat() and tokens:
+                signature = tuple(tokens)
+                if previous is not None and signature == previous[0]:
+                    if (observed - previous[1]).total_seconds() >= self.poll_seconds:
+                        self._heartbeat()
+                        return snapshot, tokens
+                else:
+                    previous = (signature, observed)
+            else:
+                previous = None
+            self._heartbeat()
+            self.sleeper(min(self.poll_seconds, max(0, deadline - self.monotonic())))
+        raise UiaReadError("UIA_READER_PAGE_NOT_STABLE_OR_DATE_UNAVAILABLE")
+
+    @staticmethod
+    def _qualified_empty(tokens):
+        if tokens.count("暂无订单") != 1 or tokens[-1:] != ["暂无订单"]:
+            return False
+        if any(text.startswith("单号：") for text in tokens):
+            return False
+        try:
+            quantity = _integer(_next(tokens, "数量:"))
+            unit = tokens[tokens.index("数量:") + 2]
+            visible = [
+                text for text in tokens if not re.fullmatch(r"[\ue000-\uf8ff]+", text)
+            ]
+            if visible[:1] == ["订单号搜索"]:
+                visible = visible[1:]
+            expected = [
+                "选择日期",
+                _next(tokens, "选择日期"),
+                "均价:",
+                _next(tokens, "均价:"),
+                "买家:",
+                "0",
+                "位",
+                "数量:",
+                "0",
+                "扎",
+                "金额:",
+                _next(tokens, "金额:"),
+                "暂无订单",
+            ]
+            return (
+                visible == expected
+                and quantity == 0
+                and unit == "扎"
+                and _money(_next(tokens, "金额:")) == 0
+                and _integer(_next(tokens, "买家:")) == 0
+                and _money(_next(tokens, "均价:")) == 0
+            )
+        except (UiaReadError, IndexError):
+            return False
 
 
 @dataclass(frozen=True, slots=True)
