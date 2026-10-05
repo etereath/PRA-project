@@ -1,7 +1,7 @@
 # Task 13.7-F2 — 完整交易日经营周期
 
 Issue：#63；上游 F1 #62 / PR #65；强制收尾 F3 #64。
-规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`。状态：OFFLINE CHAIN IMPLEMENTED / TARGETED PASS；真实采集与整包验收未完成。
+规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`。状态：LIVE WINDOWS UIA ISOLATED STOCK HOST PASS；冻结来源及整包验收未完成，最新证据见第17节。
 
 ## 1. 交付原则
 
@@ -180,3 +180,15 @@ F2 更新为 **ISOLATED BROWSER JOURNEY PASS，整包未通过**。真实日期�
 Git 外目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：`combined-order-reader-snapshots.json` SHA-256 `726d38d50145daa219ba52305d9037077d0380899fc3d720e7a78a65cef8e1fc`；回放脚本 `combined-reader-cycle-acceptance.py` SHA-256 `6b9e2acaf03d477641ed9bb828cdab0857c23fc5679572da89f96d5929ac9245`；结果 `combined-reader-cycle-result.json` SHA-256 `f44d52da61625141a280cbb4e099892183ce41d964914d7060229a4723f35dfd`。失败和通过的独立 Runtime 都保留，不含生产 Runtime；原始订单号、买家资料和完整 URI 不保存，业务字段不提交 Git。
 
 当前为 **SAVED REAL UIA COMBINED RUNTIME REPLAY PASS，F1/F2整包实机验收仍未完成**。还需真实后台 UIA port、冻结期日期/覆盖资格和实际累计→订单接管；完整故障矩阵/回归待相应授权，F3未实施。用户已取消日期边界定时核验，本会话不会继续等待或重建它。没有生产迁移、部署、通知发送、平台写或推送。
+
+## 17. 真实独立 UIA 宿主的同 Runtime 旅程（2026-10-06）
+
+独立驱动及测试边界见 [F1 第20节](task13_7_f1_current_operating_sales_state.md#20-独立-windows-uia-驱动与实际宿主2026-10-06)。本次通过 stock `main()` 的 `--windows-uia-read-only` 固定入口，显式指定新建的隔离 Runtime/工作簿/heartbeat，配置900秒 F1 cadence 和 Closing；没有注入保存快照 port，没有使用影刀或启动生产宿主。真实 UIA 驱动在同一周期依次处理当前日和历史日，共4个既有父/子 Run 成功。
+
+当前日正式订单来源为可信零/S0；历史非零来源锁定、复购序号保留。再次运行宿主没有新增观察批次、没有重扫桌面，两份来源均复用。认证后的今日/质量/历史日结 HTTP 回读一致；供给继续使用明确合成的结余/预测/包装输入和真实 F1 当前来源生成参考。库存前后相同，没有 Task、执行 operation 或真实通知发送。整个最终旅程以实际时钟进行，耗时约28秒；不声称跨18:00/19:00/20:00或午夜连续验收，也不证明首次可选目标日期的时刻。
+
+搜索资格初版误把 UIA wrapper 的 Value 当作实际输入，实机拒绝当前和历史读源；当次没有形成合格新日零，失败 Runtime 保留为 `windows-uia-search-qualified-host-runtime`。只读诊断证实内层叶控件才是实际输入，外层包含 provider 元数据。修改驱动和既有 fixture 后，在另一个新 Runtime `windows-uia-search-qualified-host-runtime-r2` 单次复跑上述完整旅程通过。前一版尚未加入搜索资格的通过 Runtime 也保留，不用它代替最终实现验收；最初独立采集还遇到导航失效 COM 元素及验收脚本漏传 Adapter 的 `operational_time`，均修正后才取得通过结果。
+
+Git 外目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：最终脚本 `windows-uia-host-search-acceptance-r2.py` SHA-256 `5326449eb6f4968946be8db69277560776f589ecbadd04223fae40a4106eb576`；通过结果 `windows-uia-search-qualified-host-result-r2.json` SHA-256 `77666aa18ed1d82717faff1bbf527c51b2fbb52882443bbe9326e1d6e0db0a0f`；前次失败摘要 `windows-uia-search-qualified-host-result.json` SHA-256 `ec91aebb890e16a59bebcef430bd26cb373e5ed1b3f3285d418b8923a7fab287`。Runtime、真实业务 Capture 和依赖目录仅在 Git 外保留，Git 中只记录实现及脱敏结论。
+
+最新状态为 **LIVE WINDOWS UIA ISOLATED STOCK HOST PASS，F1/F2整包实机验收仍未完成**。关闭了真实后台订单 port 与组合入口的缺口，仍未证明冻结期日期/覆盖及累计→订单接管；实际多屏滚动、URI 冷启动和未观察布局不由这条旅程代替。没有扩大到全量回归/完整矩阵、生产部署、真实数据迁移、通知发送、商品写、推送或 F3。日期边界定时任务保持取消，不继续等待。

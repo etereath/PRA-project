@@ -103,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_HEARTBEAT_PATH,
     )
     parser.add_argument("--poll-seconds", type=float, default=5.0)
+    parser.add_argument("--windows-uia-read-only", action="store_true",
+                        help="Use the local Windows UIA order reader in the isolated F1/F2 host.")
+    parser.add_argument("--miniprogram-uri-file", type=Path,
+                        help="Optional local UTF-8 business URI file; never log its contents.")
     parser.add_argument("--lease-seconds", type=int, default=60)
     parser.add_argument("--max-runs-per-cycle", type=int, default=8)
     parser.add_argument("--max-windows-per-job", type=int, default=16)
@@ -256,6 +260,16 @@ def main(*, current_sales_reader=None, clock=None) -> int:
     from app.services.current_sales_recovery import current_sales_cadence_from_environment
 
     cadence = current_sales_cadence_from_environment()
+    if args.miniprogram_uri_file is not None and not args.windows_uia_read_only:
+        raise ValueError("--miniprogram-uri-file requires --windows-uia-read-only")
+    if args.windows_uia_read_only:
+        if cadence is None or current_sales_reader is not None or args.platform_name != "蚂蚁花团供应商" or any((
+            args.enable_order_read_only, args.enable_listing_read_only,
+            args.enable_incident_monitoring, args.enable_worker_recovery, args.enable_release_backup,
+        )):
+            raise ValueError("Windows UIA requires the isolated F1/F2 read-only composition")
+        from app.adapters.mayi_huatuan_windows_uia import build_windows_order_reader
+        current_sales_reader = build_windows_order_reader(uri_file=args.miniprogram_uri_file)
     closing_opt_in = os.environ.get("PRA_ENABLE_DAILY_CLOSING", "").strip()
     if closing_opt_in not in {"", "0", "1"}:
         raise ValueError("PRA_ENABLE_DAILY_CLOSING must be 0 or 1")
@@ -541,9 +555,9 @@ def main(*, current_sales_reader=None, clock=None) -> int:
 def _run_current_sales_host(args, *, cadence, reader, clock=None) -> int:
     """Isolated F1 composition under the existing Automation process lock.
 
-    A qualified reader is supplied by the trusted local composition, never by an
-    HTTP payload or an arbitrary module path. Until the UIA reader is qualified,
-    the stock CLI refuses this mode before opening or modifying Runtime.
+    A qualified reader is supplied by the trusted local composition or the fixed
+    Windows UIA opt-in, never by an HTTP payload or an arbitrary module path.
+    Missing readers and incompatible compositions fail before opening Runtime.
     """
     from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
     from app.services.current_sales_recovery import (

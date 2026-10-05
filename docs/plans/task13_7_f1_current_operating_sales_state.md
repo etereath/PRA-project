@@ -1,7 +1,7 @@
 # Task 13.7-F1 — 当前销售经营态完整功能
 
 Issue：#62。规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`（#61 已合并）。
-交付状态：PARTIAL IMPLEMENTATION / HOST & INCIDENT TARGETED PASS；功能尚未完整实现，现场证据与代码范围见第 8～14 节。
+交付状态：PARTIAL IMPLEMENTATION / LIVE WINDOWS UIA ORDER READER & ISOLATED HOST PASS；冻结来源与整包验收未完成，最新实现和限制见第20节。
 
 ## 1. 最新 Owner 裁决与后续任务
 
@@ -282,3 +282,21 @@ Git 外证据目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：初次样本 
 当前状态为 **ORDER READER CONTROL IMPLEMENTED / SAVED REAL UIA CURRENT ZERO REPLAY PASS**。本机 `@oai/sky` 可在 Codex `node_repl` 交互工具中使用，但独立 Node 进程无法解析该包，后台 Python 也没有已接入的 UIA port；接口和回放 port 不能宣称是真实后台驱动。stock CLI 继续在缺可信 Reader 时于打开 Runtime 前拒绝，URI 自动启动/登录及无人值守桌面接线未完成。“明日备货”的交易日和累计覆盖区间仍没有合格证据，今日供应零点重置不能代替它；订单可选择新日的首次时刻也未证实。多商品订单、多屏冻结页仍不扩展到未观察布局。
 
 下一施工仍由本会话 F1/F2 实施者承担：有受支持的后台 UIA 接入后完成真实 port；取得明日备货日期/覆盖资格后完成累计 Reader 和实际接管。依赖不具备时保持明确缺失，复用现有人工恢复入口，不假填日期、不导入不合格累计事实、不自行启用生产或扩大真实操作授权。定时任务维持取消，没有推送、部署、真实 Runtime 修改、通知发送、平台写或 F3 authority 切换。
+
+## 20. 独立 Windows UIA 驱动与实际宿主（2026-10-06）
+
+本次关闭第19节的后台 UIA port 缺口。`app/adapters/mayi_huatuan_windows_uia.py` 通过公开的 Windows UI Automation SDK 直接接入小程序，复用既有有界 Reader、Capture、Adapter、Importer、Automation claim 与宿主，不依赖 Codex 交互工具包或内部 helper 协议，不使用影刀。新增的是 Adapter 内桌面驱动，没有新增业务 Service、持久表、Queue、账号 scope 或页面认证层。公开依赖及线程约束参考 [SDK 原仓库](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows)和 [Microsoft UIA 线程说明](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)。
+
+驱动在每次操作前重新抓取 UIA、确认解锁且连接中的桌面和目标前台窗口，操作后回读；唯一目标窗口、活动文档、日期滚轮和实际选中日期均来自现场布局。只导航首页/订单/日期及滚动，不操作商品或发消息。采集必须读到完整明细/汇总/尾标，或符合既有严格资格的完整空态。订单搜索资格单独读取活动文档内真实可编辑子控件，要求输入为空；占位 wrapper 的 Value 不作为输入，也不写入树或 Capture。搜索仍生效、输入不可读或布局不识别时失败，不能假定返回首页已经清空筛选。
+
+每次读取由一个可终止的自有进程持有 COM，父宿主持续续租；失去 claim、达到300秒读取上限加5秒进程启动预算或子进程退出时拒绝结果并结束自有进程，不结束微信。页面切换遇到 `UIA_E_ELEMENTNOTAVAILABLE` 时丢弃整个部分树，最多重新抓取3次；其他 COM 错误不泛化重试。异常日志仅保留固定原因、异常类型、源码位置与 HRESULT，禁止原始控件内容、URI 或凭据跨进程/进入公开记录。
+
+stock CLI 现有显式入口 `--windows-uia-read-only`，要求 F1 cadence 已配置、固定平台及隔离 F1/F2 组合；缺依赖、同时注入 Reader、混用旧 handlers 或单独传 URI 参数时在打开 Runtime 前拒绝。宿主解释器需项目 `windows-uia` optional extra：固定 `uiautomation==2.0.29`、`comtypes==1.4.17`，只作用于 Windows。本次仅在 Git 外依赖目录安装 SDK，没有改生产解释器。可选 `--miniprogram-uri-file` 只读取本地 UTF-8 business URI，在目标窗口缺失时打开并复用已有登录；登录失效立即失败，没有新增凭据输入功能。URI 冷启动仅有模拟验证，未把已登录窗口验收写成新的自动登录验收。
+
+独立程序已自动完成：首页→订单管理→选择目标日期→稳定读取→正式 Adapter。所选当前日空订单与历史日非空完整文档均 ACCEPTED；本机公开 UIA 一次返回全部已加载明细和尾标，所以实际采集没有使用跨屏滚动，不能宣告该分支已实机通过。加入搜索资格后，进一步通过真实 stock CLI 和同 Runtime 的 F1/F2 组合，详见 [F2 第17节](task13_7_f2_trade_day_operating_cycle.md#17-真实独立-uia-宿主的同-runtime-旅程2026-10-06)。这是实际驱动采集，不再只是保存快照回放；仍限定于现场已观察布局和所选日期。
+
+新增测试覆盖断开/锁屏、焦点变化、模糊/缺失窗口、失效登录、URI 启动范围、过期 COM 树、筛选空态、子进程卡住、claim 丢失、私密异常和 CLI 接线/启动拒绝。最初驱动序列化缺原生 Page-Frame 后缀曾造成3项失败，宿主 fixture 计数器类型误用造成1项失败，分别修复后仅定向复跑一次；初次收集的保留参数名错误也已修正。两个文件内 **40个不同定向用例有通过证据**，累计 pytest 约28秒，目标 Ruff、UTF-8/AST/TOML/diff 检查通过。搜索 wrapper 的实机误判及修复后的单次完整旅程记录见 F2 第17节；格式化前后 AST 一致，不为格式化重跑已有效的验证。没有全量回归或主动 CI。
+
+Git 外证据目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：独立采集脚本 `windows-uia-reader-acceptance.py` SHA-256 `4cc091f962400124028f19acb9db0bd1f61c827db4acca0a7725950440ca8d33`；初次当前/历史 Capture 分别为 `windows-uia-current-capture.json`（`685ad4d5acafdc65f34b84684cd96275c64a55e6045f6361648bd1216c280a33`）和 `windows-uia-historical-capture.json`（`57d74da5073d67644107b42fd9922f8a14ae470eded647b9cf376cc40d965fdf`）。仅 Capture 的允许业务字段持久化，原始树、搜索值、买家资料、真实订单号及完整 URI 不保存，不把真实经营数据提交 Git。
+
+最新状态为 **LIVE WINDOWS UIA ORDER READER / ISOLATED STOCK HOST PASS，F1整包尚未完成**。仍缺“明日备货”的交易日与累计覆盖资格、实际累计→订单接管，以及多屏冻结页/多商品订单的已观察布局；不能把今日供应00:00重置当作它们的证据。URI 冷启动、失效登录、多屏自动滚动仍缺相应实机验收，完整 Gate 待对应范围授权。定时任务保持取消，不等待下一边界；没有推送、部署、生产 Runtime 修改、真实通知、商品写或 F3切换。下一实际依赖是合格冻结来源证据，后台订单接入已经具备。

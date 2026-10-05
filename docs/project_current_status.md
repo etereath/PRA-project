@@ -1,6 +1,6 @@
 # PRA 当前阶段与验证状态
 
-角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-04。
+角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-06。
 
 PR [#47](https://github.com/etereath/PRA-project/pull/47)、RM0 交付 PR [#49](https://github.com/etereath/PRA-project/pull/49)、收口 PR [#50](https://github.com/etereath/PRA-project/pull/50)、Authority Contract PR [#52](https://github.com/etereath/PRA-project/pull/52)、Runtime Product/Mapping Authority PR [#53](https://github.com/etereath/PRA-project/pull/53) 与开发资源治理 PR [#56](https://github.com/etereath/PRA-project/pull/56) 均已合并。2026-09-09 PR #54 已同步 current `main@0b1135787ac33c3c6c96531f874924418924bb8a` 并开始 Task 13.7-2C。Task 13.7-1 Implementation Review = **PASS**，P1-47-01、P2-47-01、P2-47-02 均 **CLOSED**。代码和 RM0 记录已进入 main；RM1-A 真实 READ_ONLY 已通过。RM1-B 首次授权在提交前以 `OLD_PRICE_PARSE_FAILED / NOT_STARTED` 失败，相关列表筛选、Web 责任表达及固定价格新鲜度门禁已经修复；2026-09-08 负责人重新授权后，`AISHA-B-60-Z` 已通过唯一一次真实提交由 `10.80` 调整为 `10.30`，写后独立回读、Importer、Archive、锁释放及持久 continuation 收口均为 **VERIFIED**。
 
@@ -146,3 +146,9 @@ Closing 本轮四文件内20个不同定向用例通过，含同 Runtime 的 18:
 同日继续补齐订单 Reader 控制：可信本地 port 的导航/新抓取/滚动接缝，有界稳定读屏、请求范围、heartbeat、严格空态资格、重入保护和敏感异常过滤均已实现，实际宿主 main 注入链通过。三个文件50个不同定向用例有通过证据，pytest约14秒，未运行完整回归/CI。UIA 实读明确10月6日的完整空订单，保存快照进入正式 Reader/Adapter/Importer/隔离 Automation，当前为可信零/S0，重启复用，今日/质量页一致；进一步将10月5日跨屏非零 Closing 与新日来源放入同一 Runtime，历史锁定/复购保留、新日零、重启、合成供给表单参考和库存不变均通过。夹具缺映射工作簿导致供给阶段一次失败，补齐后一次复跑通过；证据与真实采集耗时见 [F1 第19节](plans/task13_7_f1_current_operating_sales_state.md#19-有界订单-reader-与实读零销量链2026-10-06)、[F2 第16节](plans/task13_7_f2_trade_day_operating_cycle.md#16-实读新旧日的同-runtime-隔离组合2026-10-06)。
 
 最新状态为 **ORDER READER CONTROL / SAVED REAL UIA COMBINED RUNTIME REPLAY PASS，F1/F2整包实机验收未完成**。此增量关闭了所选新日没有合格来源的隔离链缺口，未把快照回放冒称无人值守。`@oai/sky` 目前仅在本会话交互工具可用，独立 Node 无法解析包，后台尚无真实 UIA port；stock CLI继续缺Reader时拒绝打开Runtime。冻结页日期/累计覆盖与实际来源接管仍缺证据，多商品订单/多屏冻结页未支持，完整 Gate 待相应验证授权，F3未实施。下一步依赖受支持的后台UIA接入或合格冻结页日期证据；不新增定时等待，没有生产变更、推送、通知发送或真实平台写。
+
+同日继续实现独立公开 Windows UIA 驱动，关闭上一段后台 port 缺口；新增固定 stock CLI opt-in，复用既有 Reader/Adapter/Importer、单实例锁和 live claim，不依赖 Codex 内部 helper 协议。真实导航、日期选择与回读、未筛选搜索资格、桌面/前台检查、过期 COM 树有界重抓取、可终止的自有读取进程和宿主 heartbeat 已接线。两个测试文件40个不同定向用例有通过证据，累计 pytest约28秒；目标 Ruff、UTF-8/AST/TOML/diff 检查通过，未跑全量回归/主动CI。SDK只安装在 Git 外隔离目录，URI缺窗启动有模拟验证，失效登录直接失败。
+
+最终真实 UIA stock 宿主在新隔离 Runtime 完成当前可信零/S0与历史非零 Closing锁定/复购保留；重启复用两份来源，今日/质量/日结/合成供给表单回读一致，库存不变。搜索 wrapper Value 误判曾使新来源资格失败，保留失败 Runtime 后改读真实输入叶控件，另建 Runtime 单次完整复跑约28秒通过；不能改写此前失败或把未加搜索门禁的结果当成最终验收。本机 UIA 返回完整已加载文档，实际未用滚动。证据与完整限制见 [F1 第20节](plans/task13_7_f1_current_operating_sales_state.md#20-独立-windows-uia-驱动与实际宿主2026-10-06)、[F2 第17节](plans/task13_7_f2_trade_day_operating_cycle.md#17-真实独立-uia-宿主的同-runtime-旅程2026-10-06)。
+
+最新状态为 **LIVE WINDOWS UIA ORDER READER / ISOLATED STOCK HOST PASS，F1/F2整包仍未完成**。后台订单驱动已经具备，实际剩余依赖为“明日备货”的交易日/累计覆盖资格和累计→订单接管；多屏冻结页、多商品订单、实机多屏滚动与URI冷启动等尚无对应完整证据，完整 Gate 待范围授权，F3未实施。今日供应00:00人工确认继续有效，不能扩展为上述日期资格。定时任务维持取消，没有生产宿主、Runtime修改、真实通知、商品写、部署或推送。

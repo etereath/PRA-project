@@ -340,6 +340,42 @@ def test_host_accepts_bounded_uia_reader_and_reuses_source_after_restart(
     assert_read_only(runtime)
 
 
+def test_windows_uia_cli_selects_fixed_factory_and_keeps_read_only_host(tmp_path, monkeypatch):
+    from app.adapters import mayi_huatuan_windows_uia as native
+    host_args(tmp_path, monkeypatch)
+    sys.argv.append("--windows-uia-read-only")
+    monkeypatch.setattr(RuntimeMasterDataProvider, "snapshot", lambda self: SimpleNamespace(mappings=_mappings()))
+    calls = []
+    reader = Reader()
+    monkeypatch.setattr(native, "build_windows_order_reader", lambda **kwargs: calls.append(kwargs) or reader)
+    assert host.main(clock=lambda: NOW) == 0
+    assert calls == [{"uri_file": None}] and reader.calls == 1
+    from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
+    runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
+    assert CurrentSalesRecoveryService(runtime, expected_cadence=CADENCE).current(now=NOW).quantity == 5
+    assert_read_only(runtime)
+
+
+@pytest.mark.parametrize("blocker", ["missing_cadence", "legacy", "uri_without_flag", "reader_and_flag", "dependency"])
+def test_windows_uia_cli_rejects_unqualified_startup_before_runtime(tmp_path, monkeypatch, blocker):
+    from app.adapters import mayi_huatuan_windows_uia as native
+    host_args(tmp_path, monkeypatch)
+    def unavailable(**kwargs):
+        raise ValueError("WINDOWS_UIA_DEPENDENCY_UNAVAILABLE")
+    monkeypatch.setattr(native, "build_windows_order_reader", unavailable)
+    if blocker == "uri_without_flag":
+        sys.argv += ["--miniprogram-uri-file", str(tmp_path / "private.txt")]
+    else:
+        sys.argv.append("--windows-uia-read-only")
+    if blocker == "missing_cadence":
+        monkeypatch.delenv("PRA_CURRENT_SALES_CADENCE_SECONDS")
+    if blocker == "legacy":
+        sys.argv.append("--enable-order-read-only")
+    with pytest.raises(ValueError):
+        host.main(current_sales_reader=Reader() if blocker == "reader_and_flag" else None, clock=lambda: NOW)
+    assert not (tmp_path / "runtime.sqlite3").exists()
+
+
 @pytest.mark.parametrize("blocker", ["reader", "legacy_flag", "legacy_job", "lock"])
 def test_host_fail_closed_before_read_or_legacy_dispatch(
     tmp_path, monkeypatch, blocker
