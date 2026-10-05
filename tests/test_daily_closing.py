@@ -376,3 +376,77 @@ def test_concurrent_identical_maintenance_submissions_recover_one_handoff(cycle,
         first, second = tuple(executor.map(submit, (1, 2)))
     assert first.run_id == second.run_id
     assert len(repo.list_runs(job_id=CLOSING_JOB_ID)) == 1
+
+
+def test_concurrent_distinct_maintenance_forms_create_only_one_handoff(cycle, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    _, repo, _, service, _, state, _ = cycle
+    barrier = Barrier(2)
+    ensure = service.automation.ensure_run
+
+    def concurrent_ensure(**kwargs):
+        barrier.wait(timeout=5)
+        return ensure(**kwargs)
+
+    monkeypatch.setattr(service.automation, "ensure_run", concurrent_ensure)
+    principal = Principal("admin", frozenset({Capability.SYSTEM_ADMIN}))
+
+    def submit(key):
+        try:
+            return service.request_maintenance(principal, authorization=PrincipalCapabilityBackend(),
+                target=DAY, reason="两个独立表单同时维护", idempotency_key=key, expected_source="",
+                now=state["now"])
+        except ValueError as error:
+            return str(error)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = tuple(executor.map(submit, ("form-a", "form-b")))
+    accepted = [result for result in results if not isinstance(result, str)]
+    assert len(accepted) == 1
+    assert any(isinstance(result, str) and "后台处理" in result for result in results)
+    assert len(repo.list_runs(job_id=CLOSING_JOB_ID)) == 1
+
+
+@pytest.mark.parametrize("paused_job", [CLOSING_JOB_ID, "AUTOMATION-CURRENT-SALES-RECOVERY"])
+def test_maintenance_pause_during_submission_creates_no_run_or_event(cycle, monkeypatch, paused_job):
+    runtime, repo, _, service, _, state, _ = cycle
+    ensure = service.automation.ensure_run
+
+    def pause_then_ensure(**kwargs):
+        repo.upsert_job(replace(repo.get_job(paused_job), enabled=False), now=state["now"])
+        return ensure(**kwargs)
+
+    monkeypatch.setattr(service.automation, "ensure_run", pause_then_ensure)
+    principal = Principal("admin", frozenset({Capability.SYSTEM_ADMIN}))
+    with pytest.raises(ValueError, match="已暂停"):
+        service.request_maintenance(principal, authorization=PrincipalCapabilityBackend(), target=DAY,
+            reason="并发暂停", idempotency_key="pause-race", expected_source="", now=state["now"])
+    assert repo.list_runs(job_id=CLOSING_JOB_ID) == []
+    with closing(runtime.connect_read()) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM automation_run_events WHERE event_type='DAILY_CLOSING_REQUESTED'"
+        ).fetchone()[0] == 0
+
+
+def test_maintenance_source_published_during_submission_rejects_stale_form(cycle, monkeypatch):
+    _, repo, _, service, _, state, run = cycle
+    run()
+    old = service.history(DAY)[0]["observation_batch_id"]
+    principal = Principal("admin", frozenset({Capability.SYSTEM_ADMIN}))
+    peer = DailyClosingService(service.runtime)
+    ensure = service.automation.ensure_run
+
+    def publish_then_ensure(**kwargs):
+        peer.request_maintenance(principal, authorization=PrincipalCapabilityBackend(), target=DAY,
+            reason="另一位管理员已维护", idempotency_key="peer-form", expected_source=old, now=state["now"])
+        run()
+        assert peer.history(DAY)[0]["observation_batch_id"] != old
+        return ensure(**kwargs)
+
+    monkeypatch.setattr(service.automation, "ensure_run", publish_then_ensure)
+    with pytest.raises(ValueError, match="已更新"):
+        service.request_maintenance(principal, authorization=PrincipalCapabilityBackend(), target=DAY,
+            reason="提交时历史来源已经更新", idempotency_key="stale-form", expected_source=old, now=state["now"])
+    assert len(repo.list_runs(job_id=CLOSING_JOB_ID)) == 2
+    assert len(service.history(DAY)) == 2

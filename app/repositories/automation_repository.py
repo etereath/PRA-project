@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
+from sqlite3 import Connection
 from typing import Callable, Iterable
 from uuid import uuid4
 
@@ -555,7 +556,13 @@ class AutomationRepository:
         logical_run_key: str | None = None,
         event_type: str = "RUN_SCHEDULED",
         event_payload: dict[str, object] | None = None,
+        before_create: Callable[[Connection], None] | None = None,
     ) -> tuple[AutomationRun, bool]:
+        """Create once, optionally checking caller scope in the write transaction.
+
+        The guard must only read or raise; it must not commit or close the
+        connection. Existing logical requests do not rerun creation checks.
+        """
         scheduled_utc = _as_utc(scheduled_for, "scheduled_for")
         current = _as_utc(now, "now")
         logical_key = logical_run_key or _logical_run_key(
@@ -583,6 +590,10 @@ class AutomationRepository:
                     )
                     connection.commit()
                     return _row_to_run(existing), False
+                # Caller scope checks must share the insertion write transaction.
+                # Exact replay keeps its original handoff and skips creation checks.
+                if before_create is not None:
+                    before_create(connection)
                 connection.execute(
                     """
                     INSERT INTO automation_runs(

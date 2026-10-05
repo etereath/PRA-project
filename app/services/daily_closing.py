@@ -132,6 +132,9 @@ class DailyClosingService:
                 job=self.automation.get_job(CLOSING_JOB_ID), scheduled_for=scheduled,
                 time_context=self.time_service().classify(scheduled), initial_status=AutomationRunStatus.SCHEDULED,
                 now=now, logical_run_key=identity, event_type=REQUEST, event_payload=payload,
+                before_create=(
+                    lambda connection: self._validate_maintenance_handoff(connection, target, expected)
+                ) if mode == "MAINTENANCE" else None,
             )
         except ValueError:
             # Two identical HTTP submissions can race with different server timestamps.
@@ -140,6 +143,32 @@ class DailyClosingService:
                     return existing_run
             raise
         return run
+
+    def _validate_maintenance_handoff(self, connection, target, expected):
+        """Recheck mutable handoff conditions under the Run insertion lock."""
+        from app.services.current_sales_recovery import RECOVERY_JOB_ID
+        enabled = connection.execute(
+            "SELECT COUNT(*) FROM automation_jobs WHERE job_id IN (?,?) AND enabled=1",
+            (CLOSING_JOB_ID, RECOVERY_JOB_ID),
+        ).fetchone()[0]
+        if enabled != 2:
+            raise ValueError("日结后台未启用或已暂停。")
+        history = self.history(target, connection=connection)
+        if (history[0]["observation_batch_id"] if history else "") != expected:
+            raise ValueError("历史日结已更新，请刷新后重新确认。")
+        active = connection.execute(
+            "SELECT 1 FROM automation_run_events e "
+            "JOIN automation_runs r ON r.run_id=e.run_id "
+            "LEFT JOIN automation_run_links l ON l.parent_run_id=r.run_id "
+            "AND l.relation_type='ORDER_SCAN_CHILD' "
+            "LEFT JOIN automation_runs c ON c.run_id=l.child_run_id "
+            "WHERE r.job_id=? AND r.platform_name=? AND e.event_type=? "
+            "AND json_extract(e.payload_json,'$.target_trade_date')=? "
+            "AND COALESCE(c.run_status,r.run_status) IN ('SCHEDULED','RUNNING') LIMIT 1",
+            (CLOSING_JOB_ID, MAYI_HUATUAN_PLATFORM, REQUEST, target.isoformat()),
+        ).fetchone()
+        if active is not None:
+            raise ValueError("该日结仍由后台处理，请等待当前请求结束。")
 
     def request_maintenance(self, principal, *, authorization, target, reason, idempotency_key, expected_source, now):
         if not authorization.allows(principal, Capability.SYSTEM_ADMIN):
