@@ -26,6 +26,7 @@ from app.enums import (
 from app.exceptions import ValidationError
 from app.models import Product, ReviewTask, Task
 from app.operations_web.composition import OperationsWebPaths
+from app.operations_web.rendering import current_sales_provider_label
 from app.operations_web.read_models import (
     AutomationControlReadModel,
     ComponentReadModel,
@@ -1701,7 +1702,7 @@ class OperationsQueryService:
             state=state,
             metrics=(
                 MetricReadModel("当前交易日累计销量", _qty(total.quantity if total else None),
-                                "单位：扎；仅蚂蚁花团，按完整订单页读取", state.state),
+                                f"单位：扎；仅蚂蚁花团，来源：{current_sales_provider_label(selected.provider if selected else None)}", state.state),
                 MetricReadModel("当前可售库存", _qty(inventory_value), "实物库存参考，与累计销量分别读取", inventory_state),
             ),
             products=self._current_sales_table(view, state, page=1),
@@ -1725,7 +1726,7 @@ class OperationsQueryService:
             (
                 item.scope.platform_product_name or "平台合计", item.scope.grade or "—",
                 "—" if item.quantity is None else str(item.quantity), item.scope.unit,
-                "完整订单页" if item.selected else "—",
+                current_sales_provider_label(item.selected.provider) if item.selected else "—",
                 _datetime(item.selected.observed_at) if item.selected else "—",
                 _datetime(item.selected.observed_through) if item.selected else "—",
                 _current_sales_state(item).title,
@@ -2553,7 +2554,8 @@ def _current_sales_state(item: CurrentSalesState) -> StateReadModel:
         return StateReadModel(ReadState.STALE, "销量已过期", "保留上次合格累计值，请刷新只读采集；观察时间没有续期。")
     if item.quantity == 0:
         return StateReadModel(ReadState.TRUSTWORTHY_ZERO, "可信零销量", "完整来源已确认该范围累计销量为零。")
-    return StateReadModel(ReadState.READY, "当前销量可用", "销量来自完整订单页；SKU 归属另按完整累计时段校验。")
+    provider = current_sales_provider_label(item.selected.provider if item.selected else None)
+    return StateReadModel(ReadState.READY, "当前销量可用", f"销量来自{provider}；SKU 归属另按完整累计时段校验。")
 
 
 def _qty(value: int | None) -> str:

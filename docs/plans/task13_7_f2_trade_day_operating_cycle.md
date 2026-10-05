@@ -142,3 +142,21 @@ F2 不裁决唯一 physical/accounting event，不把 Closing、累计销量、S
 | replay-result.json | e1b23d6a53e71c58f90414765b7a115ec49273ea5b4c8976ccee2bde8a831118 |
 
 状态增量为 **REAL UIA EVIDENCE / ISOLATED CLOSING REPLAY PASS，整包未通过**。剩余直接依赖是合格自动 Reader、冻结期持久输入和实际跨日接管；没有生产迁移、部署、通知发送、平台写、完整回归或 CI。下一施工责任仍在本会话，不启动无人值守等待任务。
+
+## 14. 隔离浏览器业务旅程（2026-10-04）
+
+累计持久输入已补齐，最新 UIA 解析和日期资格边界见 [F1 第17节](task13_7_f1_current_operating_sales_state.md#17-uia-解析与同源页面增量2026-10-04)。本轮使用 Codex 内置浏览器访问仅监听回环地址的临时 Web，独立 Runtime、合成账号/商品/订单；没有连接真实 Runtime，浏览器数值不作为实机经营证据。
+
+完成实际登录与表单操作：预测120＋确认结余40－当前承诺20得到经营参考140；包装实数113覆盖预测后为133；带原因撤销包装后回到140，历史仍保留。另一个隔离 Runtime 使用正式累计输入7和历史订单5，今日/质量/供给均显示累计来源；库存仍为原合成值72。
+
+管理员在历史日结表单填写原因并提交，HTTP 返回持久交接后台采集；随后运行既有恢复宿主处理隔离待办，重新加载页面得到新合格来源，复购序号缺失由3行降为0行。原自动日结来源和新管理员来源同时保留，当前新日销量仍为7。这里证明浏览器表单→持久待办→后台处理→历史回读的完整交接，不是把内联表单响应当作采集完成。页面已做桌面视觉检查，未做完整移动端或跨浏览器矩阵。
+
+界面同源误标及今日动态标题挤压已修复。测试结果统一计入 F1 第17节的四文件28项，不重复算作另一组验收。浏览器截图保存在 Git 外 `D:\PRA_Runtime\f1_uia_exploration\20261004`：
+
+| 文件 | SHA-256 |
+| --- | --- |
+| supply-browser-acceptance.png | 00139748534d92b565124d8413a1f807dfcda47f3b63389bbc1eebecb8d3f19d |
+| closing-browser-acceptance.png | 11208ac38f644ae138ea5f4dad6ca2413b3de0b1e91baecc55103b4978861ca5 |
+| current-sales-browser-acceptance.png | 96c268161d55014e818c65daee0c32c990334cac960bf2811e5d968d51ec854c |
+
+F2 更新为 **ISOLATED BROWSER JOURNEY PASS，整包未通过**。真实日期重置/接管、自动 Reader 接线、完整验收矩阵与 F3 authority 切换仍未完成；真实新日链缺合格事实的失败结论不变。临时服务只用于本轮隔离验收，收尾停止；没有生产迁移、部署、通知发送、平台写、推送或全量验证。

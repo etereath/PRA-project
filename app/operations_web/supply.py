@@ -4,7 +4,7 @@ import json
 import secrets
 from urllib.parse import urlencode
 
-from app.operations_web.rendering import html
+from app.operations_web.rendering import html, current_sales_provider_label
 from app.services.daily_supply import STAGE_LABELS
 
 
@@ -42,7 +42,7 @@ def render_supply(model, *, groups, csrf_token, receipt=""):
                        f'{html(commitment.quality)} / {html(commitment.freshness)}</p>')
         if commitment.selected:
             evidence = commitment.selected
-            content.append(f'<p>来源：{html(evidence.source_ref)}；观测截至 {html(evidence.observed_through.isoformat())}</p>')
+            content.append(f'<p>来源：{html(current_sales_provider_label(evidence.provider))}；凭据 {html(evidence.source_ref)}；观测截至 {html(evidence.observed_through.isoformat())}</p>')
     content.extend(f'<p>{html(problem)}</p>' for problem in model["problems"])
     content.append('<p>仅提供品种等级经营参考，不分摊到 SKU，不改写实物库存。</p></section>')
     for stage, label in STAGE_LABELS.items():

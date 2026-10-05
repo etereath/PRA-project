@@ -17,6 +17,13 @@ def html(value: object) -> str:
     return escape(str(value), quote=True)
 
 
+def current_sales_provider_label(provider: str | None) -> str:
+    return {
+        "CURRENT_DAY_ORDERS": "完整订单页",
+        "CURRENT_TRADE_DAY_SALES": "明日备货累计观察",
+    }.get(provider, "来源未确认")
+
+
 def static_text(name: str) -> str:
     resource = files("app.operations_web").joinpath("static", name)
     return resource.read_text(encoding="utf-8")

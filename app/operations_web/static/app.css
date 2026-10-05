@@ -212,7 +212,8 @@ td a { color: #126b57; font-weight: 800; }
 .list-row b { color: #a96800; }
 .empty-copy { padding: 20px 22px; color: #7a879d; }
 .timeline { list-style: none; margin: 0; padding: 8px 22px 20px; }
-.timeline li { display: grid; grid-template-columns: 130px 1fr auto; gap: 12px; padding: 14px 0; border-bottom: 1px solid #e5eaf1; }
+.timeline li { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 12px; padding: 14px 0; border-bottom: 1px solid #e5eaf1; }
+.timeline li > span { grid-column: 2; overflow-wrap: anywhere; }
 .timeline time, .timeline span { color: #7a879d; }
 .component-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .component-card { padding: 22px; border: 1px solid #dce4ee; border-radius: 20px; background: #fff; }
@@ -265,6 +266,7 @@ td a { color: #126b57; font-weight: 800; }
   .panel-header { align-items: flex-start; padding: 18px; }
   .detail-grid { grid-template-columns: 1fr; padding: 18px; }
   .timeline li { grid-template-columns: 1fr; gap: 5px; }
+  .timeline li > span { grid-column: 1; }
   .hero { align-items: flex-start; }
   .hero h1 { font-size: 30px; }
   .filterbar { align-items: stretch; flex-direction: column; }

@@ -242,3 +242,30 @@ def test_frozen_current_and_historical_closing_use_separate_reader_methods(tmp_p
     history = closing_service.view(SCOPE.platform_trade_date)
     assert len(history["history"]) == 1 and history["history"][0]["quantity"] == 5
     assert _inventory(runtime) == before
+
+
+def test_cumulative_provider_label_follows_persisted_source_across_web_pages(tmp_path):
+    from app.operations_web.app import create_application
+    from app.operations_web.composition import OperationsWebPaths, OperationsWebSettings, build_container
+    from app.operations_web.supply import render_supply
+    from tests.test_operations_web_read_models import _call_app, _login
+
+    runtime, _, service = _runtime(tmp_path)
+    _run(service, CumulativeReader())
+    container = build_container(OperationsWebSettings(
+        environment="development", public_scheme="http", cookie_secure=False,
+        admin_username="admin", admin_password="synthetic-password",
+        paths=OperationsWebPaths(runtime.db_path, tmp_path / "products.xlsx",
+            tmp_path / "price.xlsx", tmp_path / "listing.xlsx", tmp_path / "queue")))
+    app = create_application(container, current_sales_expected_cadence=CADENCE)
+    app.queries.now_provider = lambda: NOW
+    cookie = _login(app, container)
+    for path in ("/today", "/database/quality"):
+        status, _, body = _call_app(app, path=path, cookie=cookie)
+        assert status == "200 OK"
+        assert "明日备货累计观察" in body
+        assert "完整订单页" not in body
+    model = {"variety": "合成玫瑰甲", "grade": "A级", "unit": "扎", "fact_date": SCOPE.platform_trade_date,
+             "reference_quantity": None, "supply": None, "carryover": None,
+             "commitment": service.current(now=NOW), "problems": [], "current": {}, "history": []}
+    assert "明日备货累计观察" in render_supply(model, groups=[("合成玫瑰甲", "A级", "扎")], csrf_token="synthetic")
