@@ -1,6 +1,6 @@
 # PRA 当前阶段与验证状态
 
-角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-06。
+角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-07。
 
 PR [#47](https://github.com/etereath/PRA-project/pull/47)、RM0 交付 PR [#49](https://github.com/etereath/PRA-project/pull/49)、收口 PR [#50](https://github.com/etereath/PRA-project/pull/50)、Authority Contract PR [#52](https://github.com/etereath/PRA-project/pull/52)、Runtime Product/Mapping Authority PR [#53](https://github.com/etereath/PRA-project/pull/53) 与开发资源治理 PR [#56](https://github.com/etereath/PRA-project/pull/56) 均已合并。2026-09-09 PR #54 已同步 current `main@0b1135787ac33c3c6c96531f874924418924bb8a` 并开始 Task 13.7-2C。Task 13.7-1 Implementation Review = **PASS**，P1-47-01、P2-47-01、P2-47-02 均 **CLOSED**。代码和 RM0 记录已进入 main；RM1-A 真实 READ_ONLY 已通过。RM1-B 首次授权在提交前以 `OLD_PRICE_PARSE_FAILED / NOT_STARTED` 失败，相关列表筛选、Web 责任表达及固定价格新鲜度门禁已经修复；2026-09-08 负责人重新授权后，`AISHA-B-60-Z` 已通过唯一一次真实提交由 `10.80` 调整为 `10.30`，写后独立回读、Importer、Archive、锁释放及持久 continuation 收口均为 **VERIFIED**。
 
@@ -152,3 +152,5 @@ Closing 本轮四文件内20个不同定向用例通过，含同 Runtime 的 18:
 最终真实 UIA stock 宿主在新隔离 Runtime 完成当前可信零/S0与历史非零 Closing锁定/复购保留；重启复用两份来源，今日/质量/日结/合成供给表单回读一致，库存不变。搜索 wrapper Value 误判曾使新来源资格失败，保留失败 Runtime 后改读真实输入叶控件，另建 Runtime 单次完整复跑约28秒通过；不能改写此前失败或把未加搜索门禁的结果当成最终验收。本机 UIA 返回完整已加载文档，实际未用滚动。证据与完整限制见 [F1 第20节](plans/task13_7_f1_current_operating_sales_state.md#20-独立-windows-uia-驱动与实际宿主2026-10-06)、[F2 第17节](plans/task13_7_f2_trade_day_operating_cycle.md#17-真实独立-uia-宿主的同-runtime-旅程2026-10-06)。
 
 最新状态为 **LIVE WINDOWS UIA ORDER READER / ISOLATED STOCK HOST PASS，F1/F2整包仍未完成**。后台订单驱动已经具备，实际剩余依赖为“明日备货”的交易日/累计覆盖资格和累计→订单接管；多屏冻结页、多商品订单、实机多屏滚动与URI冷启动等尚无对应完整证据，完整 Gate 待范围授权，F3未实施。今日供应00:00人工确认继续有效，不能扩展为上述日期资格。定时任务维持取消，没有生产宿主、Runtime修改、真实通知、商品写、部署或推送。
+
+2026-10-07 负责人新增确认：重置后“今日供应”仍显示上一日交易信息，须手动切换日期到最新。保留00:00重置的人工确认，同时明确**重置不等于页面自动选中新日**；旧选中日期下的历史事实不能用于当前销量，必须选择任务目标日并在同一活动文档回读日期与数据。现有订单 Reader 已实行显式选日和稳定回读，首页仅作导航，不消费今日供应数量，其限定日期验收保持有效。本轮没有新增实机观察或修改运行代码；该控件是否影响“明日备货”以及累计覆盖仍未证明，不能据此补齐冻结来源资格。细节见 [F1 第21节](plans/task13_7_f1_current_operating_sales_state.md#21-今日供应保留旧选中日期2026-10-07)。仅更新合同/状态并检查 UTF-8、引用和局部 diff；定时任务维持取消，没有测试扩围、推送、部署或生产修改。

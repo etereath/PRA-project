@@ -1,7 +1,7 @@
 # Task 13.7-F1 — 当前销售经营态完整功能
 
 Issue：#62。规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`（#61 已合并）。
-交付状态：PARTIAL IMPLEMENTATION / LIVE WINDOWS UIA ORDER READER & ISOLATED HOST PASS；冻结来源与整包验收未完成，最新实现和限制见第20节。
+交付状态：PARTIAL IMPLEMENTATION / LIVE WINDOWS UIA ORDER READER & ISOLATED HOST PASS；冻结来源与整包验收未完成，驱动实现见第20节，最新页面日期约束见第21节。
 
 ## 1. 最新 Owner 裁决与后续任务
 
@@ -300,3 +300,13 @@ stock CLI 现有显式入口 `--windows-uia-read-only`，要求 F1 cadence 已�
 Git 外证据目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：独立采集脚本 `windows-uia-reader-acceptance.py` SHA-256 `4cc091f962400124028f19acb9db0bd1f61c827db4acca0a7725950440ca8d33`；初次当前/历史 Capture 分别为 `windows-uia-current-capture.json`（`685ad4d5acafdc65f34b84684cd96275c64a55e6045f6361648bd1216c280a33`）和 `windows-uia-historical-capture.json`（`57d74da5073d67644107b42fd9922f8a14ae470eded647b9cf376cc40d965fdf`）。仅 Capture 的允许业务字段持久化，原始树、搜索值、买家资料、真实订单号及完整 URI 不保存，不把真实经营数据提交 Git。
 
 最新状态为 **LIVE WINDOWS UIA ORDER READER / ISOLATED STOCK HOST PASS，F1整包尚未完成**。仍缺“明日备货”的交易日与累计覆盖资格、实际累计→订单接管，以及多屏冻结页/多商品订单的已观察布局；不能把今日供应00:00重置当作它们的证据。URI 冷启动、失效登录、多屏自动滚动仍缺相应实机验收，完整 Gate 待对应范围授权。定时任务保持取消，不等待下一边界；没有推送、部署、生产 Runtime 修改、真实通知、商品写或 F3切换。下一实际依赖是合格冻结来源证据，后台订单接入已经具备。
+
+## 21. 今日供应保留旧选中日期（2026-10-07）
+
+负责人新增现场发现：“重置后‘今日供应’页面依旧显示上一日交易信息，需要手动切换日期到最新”。本次接受为人工报告的平台行为；没有将其写成 Agent 已重新实机验证。第18节的00:00重置确认保留，但重置不意味着页面自动选择新日，也不能要求历史日记录随之消失。上一日信息可以是所选历史日的有效事实，不能据此判断当前交易日销量或重置失败。
+
+采集合同明确区分实际选中日期、页面事实和读取时刻。读取今日供应必须先选择任务要求的目标日期，再在刷新后的活动文档中回读实际选中日期及相应数据；标题“今日供应”、宿主时钟、点击成功或页面仍有旧数据都不能代替日期校验。“最新可选日期”也不能直接替代任务的目标交易日，尤其既有18:00经营 TimePolicy 与自然日可能不同；目标日期无法选择或回读不匹配时保持缺失，不借用旧日数量或补零。
+
+现有 `WindowsOrderUiaPort._open_order_date_read_only` 已显式选择订单目标日，`MayiHuatuanOrderUiaReader._stable_order_view` 回读明确日期并等待稳定文档。其首页等待仅定位导航入口，没有读取或导入今日供应的日期/销售量，因此本次发现不推翻第20节限定日期内的订单验收，也不需要新增一个无调用方的今日供应 Reader。
+
+“明日备货”仍是已确认的冻结期来源。今日供应的日期控件是否影响首页明日备货入口、切换后备货明细是否归属同一日、累计范围是否覆盖该经营交易日，尚无对应证据；不能把今日供应手动选日直接提升成明日备货的日期资格。这些后续核验由本会话 F1/F2 实施者承担，沿用已有只读授权；没有重建定时任务或等待另一窗口。本轮只修正事实与采集合同，进行 UTF-8、引用和局部 diff 检查，不运行 pytest、全量回归或真实平台操作。
