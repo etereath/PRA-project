@@ -62,6 +62,7 @@ class CurrentSalesUiaReadOnlyPort(OrderUiaReadOnlyPort, Protocol):
     def observe_home_page(self) -> OrderUiaSnapshot: ...
     def open_frozen_sales_read_only(self) -> None: ...
     def observe_frozen_sales_page(self) -> OrderUiaSnapshot: ...
+    def scroll_frozen_sales_read_only(self) -> None: ...
 
 
 def _tokens(tree):
@@ -214,15 +215,24 @@ class MayiHuatuanOrderUiaScan:
             ]
             if not grades or not created or "合计：" not in block:
                 continue  # partial viewport card must appear fully later
-            if len(grades) != 1 or len(created) != 1:
-                raise UiaReadError("UIA_MULTIPLE_ITEMS_UNSUPPORTED")
-            g = grades[0]
-            _spec(block[g + 2])
-            qty = _integer(block[g + 3], positive=True)
-            if block[g + 4] != "扎" or _integer(_next(block, "数量")) != qty:
+            if len(created) != 1:
+                raise UiaReadError("UIA_ORDER_TIME_AMBIGUOUS")
+            items = []
+            for item_index, g in enumerate(grades):
+                if item_index and g != grades[item_index - 1] + 6:
+                    raise UiaReadError("UIA_ORDER_ITEM_LAYOUT_AMBIGUOUS")
+                _spec(block[g + 2])
+                qty = _integer(block[g + 3], positive=True)
+                if block[g + 4] != "扎":
+                    raise UiaReadError("UIA_ORDER_UNIT_MISMATCH")
+                amount = _money(block[g + 5]) * qty
+                items.append((block[g + 1], _grade(block[g]), qty, amount))
+            if _integer(_next(block, "数量")) != sum(item[2] for item in items):
                 raise UiaReadError("UIA_ORDER_ROW_QUANTITY_MISMATCH")
-            _money(block[g + 5])
             total = _money(_next(block, "合计："))
+            if len(items) > 1 and sum((item[3] for item in items), Decimal(0)) != total:
+                # No allocation of discounts, shipping or an unexplained amount.
+                raise UiaReadError("UIA_ORDER_ITEM_AMOUNT_MISMATCH")
             prefix = tokens[max(0, pos - 3) : pos]
             sequence = None
             if len(prefix) == 3 and prefix[0] == "第" and prefix[2] == "次购买":
@@ -231,32 +241,38 @@ class MayiHuatuanOrderUiaScan:
                 sequence = _integer(prefix[-1][1:-3], positive=True)
             elif any("次购买" in text for text in prefix):
                 raise UiaReadError("UIA_PURCHASE_SEQUENCE_INVALID")
-            row = MayiHuatuanOrderPageRow(
-                created[0],
-                block[g + 1],
-                _grade(block[g]),
-                qty,
-                total,
-                observed_at,
-                sequence,
+            rows = tuple(
+                MayiHuatuanOrderPageRow(
+                    created[0],
+                    name,
+                    grade,
+                    qty,
+                    total if len(items) == 1 else amount,
+                    observed_at,
+                    sequence,
+                )
+                for name, grade, qty, amount in items
             )
             old = self._rows.get(key)
             if old and (
-                _fingerprint(old) != _fingerprint(row)
-                or (
-                    old.purchase_sequence is not None
+                tuple(map(_fingerprint, old)) != tuple(map(_fingerprint, rows))
+                or any(
+                    item.purchase_sequence is not None
                     and sequence is not None
-                    and old.purchase_sequence != sequence
+                    and item.purchase_sequence != sequence
+                    for item in old
                 )
             ):
                 raise UiaReadError("UIA_ORDER_CHANGED_DURING_SCAN")
             if not old:
-                self._rows[key] = row
-            elif old.purchase_sequence is None and sequence is not None:
-                self._rows[key] = replace(old, purchase_sequence=sequence)
+                self._rows[key] = rows
+            elif old[0].purchase_sequence is None and sequence is not None:
+                self._rows[key] = tuple(
+                    replace(item, purchase_sequence=sequence) for item in old
+                )
         if self._pages and not keys.intersection(self._last_keys):
             raise UiaReadError("UIA_SCROLL_OVERLAP_MISSING")
-        if len(self._rows) > 2000 or self._pages >= 200:
+        if sum(map(len, self._rows.values())) > 2000 or self._pages >= 200:
             raise UiaReadError("UIA_SCAN_LIMIT_EXCEEDED")
         self._last_keys, self._summary = keys, summary
         self._started = self._started or observed_at
@@ -267,7 +283,7 @@ class MayiHuatuanOrderUiaScan:
     def finish(self) -> MayiHuatuanOrderPageCapture:
         if self._failed or not self._tail or not self._rows:
             raise UiaReadError("UIA_ORDER_SCAN_INCOMPLETE_OR_EMPTY_UNQUALIFIED")
-        rows = tuple(self._rows.values())
+        rows = tuple(item for order in self._rows.values() for item in order)
         if (
             sum(row.order_qty for row in rows),
             sum((row.order_transaction_amount for row in rows), Decimal(0)),
@@ -509,8 +525,8 @@ class FrozenUiaPage:
     ):
         """Only trusted, independently qualified date semantics permit promotion.
 
-        This observed single-screen layout is intentionally bounded. An explicit
-        empty view requires a matching zero homepage summary as well as a date.
+        An explicit empty view requires a matching zero homepage summary as well
+        as a date; overlapping pages still require complete observed row fields.
         """
         if (
             self.end_marker != ("NO_MORE" if self.rows else "EMPTY_VIEW")
@@ -573,6 +589,56 @@ def parse_frozen_uia_page(tree: str, *, observed_at: datetime) -> FrozenUiaPage:
         json.dumps(tokens, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     return FrozenUiaPage(tuple(rows), end, _time(observed_at), digest)
+
+
+class MayiHuatuanFrozenUiaScan:
+    """Bounded overlapping full-row views, using the order scan's scroll rules.
+
+    The Owner accepts the same pagination behavior for the rare frozen table.
+    This does not claim a real multi-screen frozen capture has been observed.
+    """
+
+    def __init__(self):
+        self.rows = {}
+        self.last_keys = set()
+        self.page_digests = []
+        self.observed_at = None
+        self.end_marker = ""
+
+    def add(self, page: FrozenUiaPage, *, after_scroll: bool):
+        if (
+            self.end_marker
+            or type(after_scroll) is not bool
+            or after_scroll != bool(self.page_digests)
+        ):
+            raise UiaReadError("UIA_FROZEN_SCROLL_ACTION_UNCONFIRMED")
+        if self.observed_at is not None and page.observed_at <= self.observed_at:
+            raise UiaReadError("UIA_READER_SNAPSHOT_STALE")
+        if page.end_marker == "EMPTY_VIEW" and self.page_digests:
+            raise UiaReadError("UIA_FROZEN_COVERAGE_UNQUALIFIED")
+        keys = {(row.platform_product_name, row.grade) for row in page.rows}
+        if self.page_digests and not keys.intersection(self.last_keys):
+            raise UiaReadError("UIA_SCROLL_OVERLAP_MISSING")
+        for row in page.rows:
+            key = (row.platform_product_name, row.grade)
+            if key in self.rows and self.rows[key] != row:
+                raise UiaReadError("UIA_FROZEN_ROW_CHANGED_DURING_SCAN")
+            self.rows[key] = row
+        if len(self.rows) > 2000 or len(self.page_digests) >= 200:
+            raise UiaReadError("UIA_SCAN_LIMIT_EXCEEDED")
+        self.last_keys = keys
+        self.page_digests.append(page.content_sha256)
+        self.observed_at, self.end_marker = page.observed_at, page.end_marker
+
+    def finish(self):
+        if not self.end_marker:
+            raise UiaReadError("UIA_FROZEN_COVERAGE_UNQUALIFIED")
+        digest = hashlib.sha256(
+            json.dumps(self.page_digests, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        return FrozenUiaPage(
+            tuple(self.rows.values()), self.end_marker, self.observed_at, digest
+        )
 
 
 # Explicit Owner confirmation, rather than a date inferred from a page title.
@@ -692,10 +758,20 @@ class MayiHuatuanCurrentSalesUiaReader(MayiHuatuanOrderUiaReader):
             self._port_call(self.port.open_home_read_only)
             before = stable(self.port.observe_home_page, _homepage_frozen_summary)
             self._port_call(self.port.open_frozen_sales_read_only)
-            page = stable(
-                self.port.observe_frozen_sales_page,
-                lambda s: parse_frozen_uia_page(s.tree, observed_at=s.observed_at),
-            )
+            scan = MayiHuatuanFrozenUiaScan()
+            for scroll_count in range(self.max_scrolls + 1):
+                page = stable(
+                    self.port.observe_frozen_sales_page,
+                    lambda s: parse_frozen_uia_page(s.tree, observed_at=s.observed_at),
+                )
+                scan.add(page, after_scroll=scroll_count > 0)
+                if page.end_marker:
+                    break
+                if scroll_count == self.max_scrolls:
+                    raise UiaReadError("UIA_FROZEN_COVERAGE_UNQUALIFIED")
+                self._heartbeat()
+                self._port_call(self.port.scroll_frozen_sales_read_only)
+            page = scan.finish()
             self._port_call(self.port.open_home_read_only)
             after = stable(self.port.observe_home_page, _homepage_frozen_summary)
             if current_sales_uia_phase(self.clock()) != phase:

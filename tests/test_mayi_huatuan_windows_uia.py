@@ -118,6 +118,7 @@ class Control:
             self.sdk.page = "home"
         elif self.Name == "明日备货":
             self.sdk.page = "frozen"
+            self.sdk.frozen_index = 0
         elif self.Name == "readonly-back":
             self.sdk.page = "home"
         elif self.Name == "订单管理":
@@ -140,6 +141,7 @@ class Desktop:
         self.now, self.elapsed = NOW, 0
         self.empty, self.windows, self.login = empty, windows, login
         self.frozen_quantity, self.frozen_empty = "2", False
+        self.frozen_views, self.frozen_index = None, 0
         self.search_query, self.search_pattern_available, self.search_shape = (
             "",
             True,
@@ -158,7 +160,9 @@ class Desktop:
             tokens = ["今日供应", "0", "扎", "明日备货", self.frozen_quantity, "扎"]
         elif self.page == "frozen":
             tokens = (
-                ["商品名称", "汇总数量", "金额", "暂无信息"]
+                self.frozen_views[self.frozen_index]
+                if self.frozen_views is not None
+                else ["商品名称", "汇总数量", "金额", "暂无信息"]
                 if self.frozen_empty
                 else _frozen(quantity=self.frozen_quantity)
             )
@@ -235,6 +239,9 @@ class Desktop:
         if self.page == "picker":
             column = round((self.pointer[0] - 225) / 150)
             self.picker[column] += 1 if delta < 0 else -1
+        elif self.page == "frozen":
+            assert 220 < self.pointer[1] < 1000 and delta < 0
+            self.frozen_index = min(self.frozen_index + 1, len(self.frozen_views) - 1)
         else:
             assert self.page == "orders" and 220 < self.pointer[1] < 1050
             self.scrolled = True
@@ -371,6 +378,43 @@ def test_native_frozen_navigation_returns_home_and_allows_later_closing(empty):
     assert reader.read_orders_read_only(
         _read_request()
     ).selected_platform_trade_date == date(2026, 10, 4)
+
+
+def test_native_frozen_scroll_reads_overlapping_rows_inside_detail_table():
+    from tests.test_mayi_huatuan_uia import _frozen_second_row
+
+    sdk = Desktop()
+    sdk.now, sdk.frozen_quantity = FROZEN_NOW, "3"
+    sdk.frozen_views = [
+        _frozen(tail=False),
+        _frozen(tail=False) + _frozen_second_row()[3:],
+    ]
+    original_root = sdk.GetRootControl
+
+    def fresh_root():
+        sdk.wait(0.01)
+        return original_root()
+
+    sdk.GetRootControl = fresh_root
+    port = WindowsOrderUiaPort(
+        sdk, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=sdk.wait
+    )
+    reader = MayiHuatuanCurrentSalesUiaReader(
+        port, clock=lambda: sdk.now, monotonic=lambda: sdk.elapsed, sleeper=sdk.wait
+    )
+    capture = reader.read_current_trade_day_sales_read_only(_read_request())
+    assert len(capture.rows) == 2 and sum(row.quantity for row in capture.rows) == 3
+    assert sdk.actions.count("wheel") == 1 and sdk.page == "home"
+
+
+@pytest.mark.parametrize("page", ["home", "orders"])
+def test_frozen_scroll_refuses_another_page_before_wheel_input(page):
+    sdk = Desktop()
+    sdk.page = page
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None)
+    with pytest.raises(UiaReadError, match="WINDOWS_UIA_FROZEN_SCROLL_SCOPE_INVALID"):
+        port.scroll_frozen_sales_read_only()
+    assert "wheel" not in sdk.actions
 
 
 @pytest.mark.parametrize("windows,login", [(0, False), (2, False), (1, True)])

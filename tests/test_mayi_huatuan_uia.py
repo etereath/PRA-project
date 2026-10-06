@@ -80,6 +80,95 @@ def _card(key, qty, amount, *, sequence=2, grade="A级"):
     ]
 
 
+def _multi_card(key="90001", *, identical=False):
+    card = _card(key, 1, "8" if identical else "12", sequence=7)
+    g = card.index("A级")
+    card[g + 6 : g + 6] = [
+        "A级" if identical else "B级",
+        "合成玫瑰甲" if identical else "合成玫瑰乙",
+        "20枝/扎 合成颜色 60cm",
+        "1" if identical else "2",
+        "扎",
+        "￥4.00",
+    ]
+    card[card.index("数量") + 1] = "2" if identical else "3"
+    return card
+
+
+def test_multi_item_order_checks_parent_totals_and_preserves_sequence_per_item():
+    scan = MayiHuatuanOrderUiaScan(DAY)
+    scan.add_snapshot(
+        _tree(_header() + _multi_card() + ["没有更多了"]), observed_at=NOW
+    )
+    capture = scan.finish()
+    assert [row.order_qty for row in capture.rows] == [1, 2]
+    assert [row.order_transaction_amount for row in capture.rows] == [
+        Decimal(4),
+        Decimal(8),
+    ]
+    assert {row.purchase_sequence for row in capture.rows} == {7}
+    assert len({row.order_created_at for row in capture.rows}) == 1
+
+
+def test_identical_lines_in_one_order_are_not_deduplicated_into_one_sale():
+    scan = MayiHuatuanOrderUiaScan(DAY)
+    scan.add_snapshot(
+        _tree(_header(2, "8") + _multi_card(identical=True) + ["没有更多了"]),
+        observed_at=NOW,
+    )
+    capture = scan.finish()
+
+    class Reader:
+        def read_orders_read_only(self, request):
+            return capture
+
+    batch = MayiHuatuanOrderReadOnlyAdapter(
+        Reader(), operational_time=OperationalTimeService()
+    ).scan(
+        observation_batch_id="synthetic-identical-lines",
+        automation_run_id="synthetic-run",
+        platform_name=MAYI_HUATUAN_PLATFORM,
+        requested_platform_trade_date=DAY,
+    )
+    assert batch.batch_status == "ACCEPTED" and len(batch.items) == 2
+    assert batch.items[0] == batch.items[1]
+    assert sum(item.order_qty for item in batch.items) == 2
+
+
+@pytest.mark.parametrize("field", ["quantity", "price", "amount", "layout", "unit"])
+def test_multi_item_conflicting_totals_or_layout_cannot_allocate_order_amount(field):
+    card = _multi_card()
+    if field == "quantity":
+        card[card.index("数量") + 1] = "4"
+    elif field == "amount":
+        card[card.index("合计：") + 1] = "￥13"
+    elif field == "price":
+        card[card.index("B级") + 5] = "￥5"
+    elif field == "layout":
+        card.insert(card.index("B级"), "未知列")
+    else:
+        card[card.index("B级") + 4] = "枝"
+    with pytest.raises(UiaReadError):
+        MayiHuatuanOrderUiaScan(DAY).add_snapshot(
+            _tree(_header() + card + ["没有更多了"]), observed_at=NOW
+        )
+
+
+def test_partial_multi_card_completes_after_scroll_and_is_deduplicated_as_one_order():
+    card = _multi_card()
+    partial = [x for x in card if not x.startswith("下单时间：")]
+    other = _card("90002", 2, "8")
+    scan = MayiHuatuanOrderUiaScan(DAY)
+    scan.add_snapshot(_tree(_header(5, "20") + partial + other), observed_at=NOW)
+    scan.add_snapshot(
+        _tree(_header(5, "20") + card + other + ["没有更多了"]),
+        observed_at=NOW + timedelta(seconds=1),
+        after_scroll=True,
+    )
+    capture = scan.finish()
+    assert len(capture.rows) == 3 and sum(row.order_qty for row in capture.rows) == 5
+
+
 def test_scroll_deduplicates_transient_ids_and_reaches_formal_order_adapter():
     scan = MayiHuatuanOrderUiaScan(DAY)
     first, second = _card("90001", 1, "4"), _card("90002", 2, "8", sequence=3)
@@ -113,11 +202,11 @@ def test_scroll_deduplicates_transient_ids_and_reaches_formal_order_adapter():
 
 
 @pytest.mark.parametrize(
-    "kind", ["date", "summary", "changed", "gap", "picker", "unit"]
+    "kind", ["date", "summary", "changed", "changed_multi", "gap", "picker", "unit"]
 )
 def test_unstable_or_wrong_scope_scan_is_poisoned(kind):
     scan = MayiHuatuanOrderUiaScan(DAY)
-    first = _card("90001", 1, "4")
+    first = _multi_card() if kind == "changed_multi" else _card("90001", 1, "4")
     scan.add_snapshot(_tree(_header() + first), observed_at=NOW)
     tokens = _header() + first + _card("90002", 2, "8") + ["没有更多了"]
     if kind == "date":
@@ -126,6 +215,10 @@ def test_unstable_or_wrong_scope_scan_is_poisoned(kind):
         tokens[8] = "4"
     if kind == "changed":
         tokens = _header() + _card("90001", 2, "8") + ["没有更多了"]
+    if kind == "changed_multi":
+        changed = first.copy()
+        changed[changed.index("B级") + 1] = "合成玫瑰丙"
+        tokens = _header() + changed + ["没有更多了"]
     if kind == "gap":
         tokens = _header() + _card("90002", 2, "8") + ["没有更多了"]
     if kind == "unit":
@@ -327,6 +420,9 @@ class ScriptedCurrentSalesPort(ScriptedOrderPort):
 
     observe_frozen_sales_page = ScriptedOrderPort.observe_order_page
 
+    def scroll_frozen_sales_read_only(self):
+        self.scrolls += 1
+
     def reader(self, **kwargs):
         return MayiHuatuanCurrentSalesUiaReader(
             self,
@@ -382,9 +478,45 @@ def test_frozen_reader_never_admits_incomplete_or_conflicting_totals(reason):
     else:
         kw["frozen"] = [_tree(["商品名称", "汇总数量", "金额", "暂无信息"])] * 2
     with pytest.raises(UiaReadError, match="SUMMARY_CHANGED|COVERAGE_UNQUALIFIED"):
-        ScriptedCurrentSalesPort(**kw).reader().read_current_trade_day_sales_read_only(
-            _read_request()
-        )
+        ScriptedCurrentSalesPort(**kw).reader(
+            max_scrolls=0 if reason == "no_tail" else 100
+        ).read_current_trade_day_sales_read_only(_read_request())
+
+
+def _frozen_second_row(*, tail=True):
+    return [
+        "商品名称",
+        "汇总数量",
+        "金额",
+        "合成玫瑰乙",
+        "B",
+        "20枝/扎",
+        "1",
+        "4.00",
+    ] + (["没有更多了"] if tail else [])
+
+
+def test_frozen_multiple_views_share_order_overlap_rules_without_adding_cumulative_rows():
+    first = _tree(_frozen(tail=False))
+    last = _tree(_frozen(tail=False) + _frozen_second_row()[3:])
+    port = ScriptedCurrentSalesPort(quantity="3", frozen=[first, first, last, last])
+    capture = port.reader().read_current_trade_day_sales_read_only(_read_request())
+    assert port.scrolls == 1 and sum(row.quantity for row in capture.rows) == 3
+    assert len(capture.rows) == 2 and capture.end_marker == "NO_MORE"
+
+
+@pytest.mark.parametrize("fault", ["gap", "changed", "missing_total"])
+def test_frozen_multi_view_rejects_gap_changed_row_or_missing_quantity(fault):
+    first = _tree(_frozen(tail=False))
+    if fault == "gap":
+        last = _tree(_frozen_second_row())
+    elif fault == "changed":
+        last = _tree(_frozen(quantity="3", tail=False) + _frozen_second_row()[3:])
+    else:
+        last = _tree(_frozen())
+    port = ScriptedCurrentSalesPort(quantity="3", frozen=[first, first, last, last])
+    with pytest.raises(UiaReadError, match="OVERLAP|ROW_CHANGED|COVERAGE_UNQUALIFIED"):
+        port.reader().read_current_trade_day_sales_read_only(_read_request())
 
 
 def test_frozen_zero_requires_stable_explicit_empty_and_home_zero():

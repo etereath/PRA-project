@@ -59,6 +59,9 @@ SAFE_FAILURE_CODES = frozenset(
         "UIA_FROZEN_WINDOW_CHANGED",
         "UIA_FROZEN_SUMMARY_CHANGED",
         "UIA_FROZEN_PAGE_NOT_STABLE",
+        "UIA_SCROLL_OVERLAP_MISSING",
+        "UIA_FROZEN_ROW_CHANGED_DURING_SCAN",
+        "WINDOWS_UIA_FROZEN_SCROLL_SCOPE_INVALID",
     }
 )
 
@@ -515,6 +518,38 @@ class WindowsOrderUiaPort:
         # Use the list region between the actual header and footer. A small
         # wheel delta leaves adjacent cards overlapping for the existing scan.
         x, y = (left + right) / 2, (quantity.rect[3] + footer.rect[1]) / 2
+        self._require_foreground()
+        self.sdk.MoveTo(int(x), int(y), moveSpeed=0, waitTime=0)
+        self._require_foreground()
+        self.sdk.mouse_event(self.sdk.MouseEventFlag.Wheel, 0, 0, -120, 0)
+        self.sleeper(0.2)
+        self._refresh()
+
+    def scroll_frozen_sales_read_only(self):
+        return self._call(self._scroll_frozen_sales_read_only)
+
+    def _scroll_frozen_sales_read_only(self):
+        nodes = self._refresh()
+        if _tokens(self._tree(nodes))[:3] != ["商品名称", "汇总数量", "金额"]:
+            raise UiaReadError("WINDOWS_UIA_FROZEN_SCROLL_SCOPE_INVALID")
+        frames = [
+            i
+            for i, n in enumerate(nodes)
+            if n.kind == "DocumentControl" and n.name == "Page-Frame"
+        ]
+        start = frames[-1]
+        active = []
+        for node in nodes[start + 1 :]:
+            if node.depth <= nodes[start].depth:
+                break
+            active.append(node)
+        header = self._one([n for n in active if n.visible and n.name == "金额"])
+        left, top, right, bottom = nodes[0].rect
+        if not top < header.rect[3] < top + 0.9 * (bottom - top):
+            raise UiaReadError("WINDOWS_UIA_FROZEN_SCROLL_SCOPE_INVALID")
+        # Same small, overlapping wheel movement as orders, inside the table.
+        x = (left + right) / 2
+        y = (header.rect[3] + top + 0.9 * (bottom - top)) / 2
         self._require_foreground()
         self.sdk.MoveTo(int(x), int(y), moveSpeed=0, waitTime=0)
         self._require_foreground()
