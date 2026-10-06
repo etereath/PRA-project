@@ -1,7 +1,7 @@
 # Task 13.7-F1 — 当前销售经营态完整功能
 
 Issue：#62。规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`（#61 已合并）。
-交付状态：PARTIAL IMPLEMENTATION / LIVE WINDOWS UIA ORDER READER & ISOLATED HOST PASS；冻结来源与整包验收未完成，驱动实现见第20节，最新页面日期实机证据见第22节。
+交付状态：MAIN RUNNING CHAIN IMPLEMENTED / TARGETED & SAVED REAL FROZEN INPUT PASS；整包验收未完成，订单驱动见第20节，冻结来源接线与最新证据见第23节。
 
 ## 1. 最新 Owner 裁决与后续任务
 
@@ -322,3 +322,19 @@ Git 外证据目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：独立采集�
 Git外证据为 `D:\PRA_Runtime\f1_uia_exploration\20261007\supply-date-switch-live-1791309271949.json`，SHA-256：`5b691bb0e49e1877f74657287f2d3b53494a3bcbfa68319633f333fbd56de17a`。文件显式UTF-8保存并回读，仅保留允许业务字段、观察范围、切换对照和拒绝的过渡状态；有实际采集区间的样本记录区间，早期未记录精确时刻的样本不把落盘时间冒充读取时间。原始树、截图、凭据、完整URI、买家资料和订单号不落盘，真实经营数值不进入Git。
 
 本轮完成页面日期行为实机确认与文档更新，没有修改运行代码、导入生产Runtime、操作商品或发送消息；不运行pytest或扩大验证。现有订单Reader的显式选日合同继续有效，F1/F2整包及冻结来源资格仍未完成，定时任务维持取消，无部署或推送。
+
+## 23. 负责人日期口径与冻结期运行链（2026-10-07）
+
+负责人补充确认：“数据属于本销售日（18:00～次日18:00）”及“12:00已经确认过”，后者对应订单页接管。以[业务合同第10.4节](../business_contract.md#104-当前销量来源与1200接管负责人确认2026-10-07)为主要定义处；不再要求通过定时观察重复证明该业务口径，也不改写此前证据不足的历史记录。
+
+缺口是stock Reader此前只有订单方法，18:00至次日12:00不能向既有累计导入入口提供合格Capture。新增 `MayiHuatuanCurrentSalesUiaReader` 复用有界订单Reader、只读port、Automation租约和现有事件账本：冻结期读取两次稳定首页汇总→两次稳定明日备货有效文档→返回首页两次稳定汇总，核对前后数量/单位及明细合计；非空必须有“没有更多了”，空态必须为明确“暂无信息”且汇总为零。使用 `OWNER_CONFIRMED_SALES_DAY` 与负责人语义摘要标记日期依据，不冒充实测重置；持久TimePolicy必须仍为18:00，否则拒绝把另一覆盖区间标为该负责人口径。跨12:00、目标日不符、旧快照、汇总变化、缺尾标或不合格空态均拒绝；午夜不更换销售日。
+
+12:00后累计入口返回订单路径，原正式Handler显式选目标日期、稳定回读并导入完整订单；时钟不证明订单读取成功。Closing始终调用历史订单方法。Windows port新增只读首页/备货导航和已观察顶栏返回控件定位，进程宿主沿用有界子进程、心跳、claim丢失终止和错误脱敏；stock factory直接提供两个既有Reader入口。未新增表、Schema、业务Service、Queue、账号scope或helper协议客户端。
+
+定向证明限四个既有测试文件：订单与冻结UIA、Windows port/进程、累计事件持久合同、stock CLI接线。共105个不同用例最终有通过证据，pytest累计约62秒。初批94通过、两个新导航夹具因连续读取不推进模拟时钟被拒绝为旧快照，修正夹具后两项仅复跑一次通过；新增正式组合用例因合成订单号不符合现有数字格式失败，修正该夹具后仅复跑一次通过。正式链验证冻结累计→历史Closing→重启不重读→同销售日12:00订单接管，新订单累计替换旧累计而不相加，历史来源和库存不变；另两个定向案例验证负责人覆盖口径与持久TimePolicy必须匹配。目标Ruff、UTF-8/AST/diff检查通过，四个格式化文件前后AST一致，不执行全量回归或主动CI。
+
+随后用受支持 `@oai/sky` 重新取得六份真实允许字段样本：首页前基线、明日备货完整空态、首页后回读各两份。排除导航过渡文档并核对稳定汇总。保存样本回放新Reader与正式Automation累计导入，在新隔离Runtime得到合格冻结期来源，重启保留；F2通过明确合成结余/包装输入形成经营参考，库存不变。初次脚本遗漏既有Job必填 `enabled` 参数，保留失败Runtime，修正后在另一个新Runtime单次复跑通过约3秒。这是**真实允许字段的正式组件回放**，不是本轮独立Windows冻结驱动的无人值守实机验收，也不是跨18:00/12:00的连续观察。
+
+Git外目录 `D:\PRA_Runtime\f1_uia_exploration\20261007`：`owner-qualified-frozen-samples-1791317718378.json` SHA-256 `2e06cb2119594955ccc9b342755119e0bba2a73086c3fa0da7480e7a4bd3e36b`；`owner-qualified-frozen-replay.py` SHA-256 `dfc0b3c82681babde73c5cbe25c52599d55de08da63d2bd83049028b1c081586`；结果 `owner-qualified-frozen-replay-result.json` SHA-256 `e273d8219283f0d86238051569d3215af01c8aca262792d5ed2bc4670347b6ba`。样本仅保存允许token和实际采集区间，不保存原始树、截图、凭据、完整URI、买家资料或订单号；真实经营数值不进入Git。
+
+当前为 **MAIN RUNNING CHAIN IMPLEMENTED / TARGETED & SAVED REAL FROZEN INPUT PASS**。日期/覆盖与12:00接管的业务口径已确认，冻结Reader及累计→订单接管实现已补齐；整包验收仍缺独立Windows冻结驱动实读、多屏冻结页/多商品订单等对应布局、URI冷启动/失效登录等完整实机场景，真实备用来源和变化映射历史也未被此次证明。现有已登录订单stock宿主验收保留。正式部署与跨消费者authority退役仍属F3窗口；定时任务维持取消，无推送、部署、生产Runtime修改、商品写或真实消息发送。

@@ -13,6 +13,9 @@ from app.adapters.mayi_huatuan_order import (
 from app.adapters.mayi_huatuan_uia import (
     MayiHuatuanOrderUiaScan,
     MayiHuatuanOrderUiaReader,
+    MayiHuatuanCurrentSalesUiaReader,
+    FROZEN_SALES_DATE_SHA256,
+    current_sales_uia_phase,
     OrderUiaSnapshot,
     UiaReadError,
     parse_frozen_uia_page,
@@ -296,6 +299,145 @@ def _read_request(day=DAY):
     return OrderReadOnlyRequest(
         "READ_ONLY", "synthetic-run", "synthetic-batch", MAYI_HUATUAN_PLATFORM, day
     )
+
+
+FROZEN_NOW = datetime(2026, 10, 3, 12, tzinfo=timezone.utc)  # local 20:00, day 4
+
+
+class ScriptedCurrentSalesPort(ScriptedOrderPort):
+    def __init__(self, *, quantity="2", frozen=None, after=None, now=FROZEN_NOW):
+        super().__init__([])
+        self.now = now
+        home = ["今日供应", "99", "扎", "明日备货", quantity, "扎"]
+        final = (
+            home if after is None else ["今日供应", "99", "扎", "明日备货", after, "扎"]
+        )
+        self.home_views = iter([home, home, final, final])
+        self.views = iter(frozen or [_tree(_frozen()), _tree(_frozen())])
+
+    def open_home_read_only(self):
+        self.opened.append("home")
+
+    def observe_home_page(self):
+        self.advance(0.5)
+        return OrderUiaSnapshot(_tree(next(self.home_views)), self.now)
+
+    def open_frozen_sales_read_only(self):
+        self.opened.append("frozen")
+
+    observe_frozen_sales_page = ScriptedOrderPort.observe_order_page
+
+    def reader(self, **kwargs):
+        return MayiHuatuanCurrentSalesUiaReader(
+            self,
+            clock=lambda: self.now,
+            monotonic=lambda: self.elapsed,
+            sleeper=self.advance,
+            **kwargs,
+        )
+
+
+@pytest.mark.parametrize(
+    "local_hour,local_minute,offset,phase",
+    [
+        (11, 59, 0, "FROZEN"),
+        (12, 0, 0, "ORDERS"),
+        (17, 59, 0, "ORDERS"),
+        (18, 0, 1, "FROZEN"),
+        (0, 0, 0, "FROZEN"),
+    ],
+)
+def test_current_source_uses_sales_day_and_noon_takeover(
+    local_hour, local_minute, offset, phase
+):
+    observed = datetime(
+        2026, 10, 4, local_hour, local_minute, tzinfo=timezone(timedelta(hours=8))
+    )
+    assert current_sales_uia_phase(observed) == (DAY + timedelta(days=offset), phase)
+
+
+def test_frozen_reader_brackets_complete_details_and_records_owner_basis():
+    port = ScriptedCurrentSalesPort(
+        frozen=[_tree(["正在加载"]), _tree(_frozen()), _tree(_frozen())]
+    )
+    capture = port.reader().read_current_trade_day_sales_read_only(_read_request())
+    assert port.opened == ["home", "frozen", "home"] and port.scrolls == 0
+    assert capture.platform_trade_date == DAY and capture.rows[0].quantity == 2
+    assert capture.date_basis == "OWNER_CONFIRMED_SALES_DAY"
+    assert capture.date_evidence_sha256 == FROZEN_SALES_DATE_SHA256
+    assert capture.scan_started_at == FROZEN_NOW < capture.scan_completed_at < port.now
+
+
+@pytest.mark.parametrize(
+    "reason", ["home_changed", "detail_mismatch", "no_tail", "empty_nonzero"]
+)
+def test_frozen_reader_never_admits_incomplete_or_conflicting_totals(reason):
+    kw = {}
+    if reason == "home_changed":
+        kw["after"] = "3"
+    elif reason == "detail_mismatch":
+        kw["quantity"] = "3"
+    elif reason == "no_tail":
+        kw["frozen"] = [_tree(_frozen(tail=False))] * 2
+    else:
+        kw["frozen"] = [_tree(["商品名称", "汇总数量", "金额", "暂无信息"])] * 2
+    with pytest.raises(UiaReadError, match="SUMMARY_CHANGED|COVERAGE_UNQUALIFIED"):
+        ScriptedCurrentSalesPort(**kw).reader().read_current_trade_day_sales_read_only(
+            _read_request()
+        )
+
+
+def test_frozen_zero_requires_stable_explicit_empty_and_home_zero():
+    port = ScriptedCurrentSalesPort(
+        quantity="0", frozen=[_tree(["商品名称", "汇总数量", "金额", "暂无信息"])] * 2
+    )
+    capture = port.reader().read_current_trade_day_sales_read_only(_read_request())
+    assert capture.rows == () and capture.end_marker == "TRUSTED_EMPTY"
+
+
+def test_frozen_scan_crossing_noon_is_rejected():
+    port = ScriptedCurrentSalesPort(
+        now=datetime(2026, 10, 4, 3, 59, 59, tzinfo=timezone.utc)
+    )
+    with pytest.raises(UiaReadError, match="WINDOW_CHANGED"):
+        port.reader().read_current_trade_day_sales_read_only(_read_request())
+
+
+def test_midnight_does_not_change_the_sales_day_or_frozen_source():
+    port = ScriptedCurrentSalesPort(
+        now=datetime(2026, 10, 3, 15, 59, 59, tzinfo=timezone.utc)
+    )
+    capture = port.reader().read_current_trade_day_sales_read_only(_read_request())
+    assert (
+        capture.platform_trade_date == DAY
+        and capture.scan_completed_at.date() == FROZEN_NOW.date()
+    )
+
+
+def test_after_noon_returns_order_path_without_touching_frozen_page():
+    port = ScriptedCurrentSalesPort(now=datetime(2026, 10, 4, 4, tzinfo=timezone.utc))
+    assert port.reader().read_current_trade_day_sales_read_only(_read_request()) is None
+    assert port.opened == []
+    with pytest.raises(UiaReadError, match="TARGET_DATE_MISMATCH"):
+        port.reader().read_current_trade_day_sales_read_only(
+            _read_request(DAY - timedelta(days=1))
+        )
+
+
+def test_frozen_reader_claim_loss_and_stale_capture_fail_closed():
+    port = ScriptedCurrentSalesPort()
+    reader = port.reader()
+    reader.set_wait_callback(lambda: False)
+    with pytest.raises(UiaReadError, match="CLAIM_LOST"):
+        reader.read_current_trade_day_sales_read_only(_read_request())
+    assert port.opened == []
+    reader.set_wait_callback(None)
+    port.observe_home_page = lambda: OrderUiaSnapshot(
+        _tree(["今日供应", "0", "扎", "明日备货", "2", "扎"]),
+        FROZEN_NOW - timedelta(seconds=1),
+    )
+    with pytest.raises(UiaReadError, match="SNAPSHOT_STALE"):
+        reader.read_current_trade_day_sales_read_only(_read_request())
 
 
 def test_reader_waits_for_navigation_then_collects_stable_overlapping_views():

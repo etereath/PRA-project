@@ -14,8 +14,23 @@ from app.adapters.mayi_huatuan_windows_uia import (
     _validated_uri_file,
 )
 from app.adapters.mayi_huatuan_order import MayiHuatuanOrderPageCapture
-from app.adapters.mayi_huatuan_uia import MayiHuatuanOrderUiaReader, UiaReadError
-from tests.test_mayi_huatuan_uia import NOW, _card, _header, _read_request
+from app.adapters.mayi_huatuan_uia import (
+    MayiHuatuanCurrentSalesUiaReader,
+    MayiHuatuanOrderUiaReader,
+    UiaReadError,
+)
+from tests.test_mayi_huatuan_uia import (
+    NOW,
+    FROZEN_NOW,
+    _frozen,
+    _card,
+    _header,
+    _read_request,
+)
+from app.services.current_sales_observation import (
+    CurrentTradeDaySalesCapture,
+    CurrentTradeDaySalesRow,
+)
 
 
 @pytest.mark.parametrize(
@@ -101,6 +116,10 @@ class Control:
         self.sdk.actions.append(self.Name)
         if self.Name == "首页":
             self.sdk.page = "home"
+        elif self.Name == "明日备货":
+            self.sdk.page = "frozen"
+        elif self.Name == "readonly-back":
+            self.sdk.page = "home"
         elif self.Name == "订单管理":
             self.sdk.page, self.sdk.scrolled = "orders", False
         elif self.Name == "选择日期":
@@ -120,6 +139,7 @@ class Desktop:
         self.actions, self.refreshes = [], 0
         self.now, self.elapsed = NOW, 0
         self.empty, self.windows, self.login = empty, windows, login
+        self.frozen_quantity, self.frozen_empty = "2", False
         self.search_query, self.search_pattern_available, self.search_shape = (
             "",
             True,
@@ -135,7 +155,13 @@ class Desktop:
         if self.login:
             tokens = ["欢迎使用蚂蚁花团供应商端", "请输入您的密码"]
         elif self.page == "home":
-            tokens = ["今日供应", "0", "扎"]
+            tokens = ["今日供应", "0", "扎", "明日备货", self.frozen_quantity, "扎"]
+        elif self.page == "frozen":
+            tokens = (
+                ["商品名称", "汇总数量", "金额", "暂无信息"]
+                if self.frozen_empty
+                else _frozen(quantity=self.frozen_quantity)
+            )
         elif self.empty:
             tokens = ["订单号搜索", *_header(0, "0", day=self.selected), "暂无订单"]
             tokens[tokens.index("均价:") + 1] = "0.00"
@@ -163,7 +189,15 @@ class Desktop:
             content.append(wrapper)
         document = Control(self, "Page-Frame", "DocumentControl", children=content)
         children = [document]
-        if not self.login:
+        if self.page == "frozen" and not self.login:
+            children = [
+                Control(
+                    self, "readonly-back", "ImageControl", rect=(120, 120, 140, 140)
+                ),
+                Control(self, "明日备货", rect=(350, 120, 470, 145)),
+                document,
+            ]
+        elif not self.login:
             children += [
                 Control(self, "首页", rect=(200, 1050, 250, 1070)),
                 Control(self, "订单管理", rect=(400, 1050, 470, 1070)),
@@ -311,6 +345,34 @@ def test_public_port_scrolls_with_overlap_and_complete_totals():
     assert sdk.scrolled and sdk.actions[-1] == "wheel"
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_native_frozen_navigation_returns_home_and_allows_later_closing(empty):
+    sdk = Desktop()
+    sdk.now, sdk.frozen_empty = FROZEN_NOW, empty
+    sdk.frozen_quantity = "0" if empty else "2"
+    original_root = sdk.GetRootControl
+
+    def fresh_root():
+        sdk.wait(0.01)  # a fresh native capture consumes time even without input
+        return original_root()
+
+    sdk.GetRootControl = fresh_root
+    port = WindowsOrderUiaPort(
+        sdk, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=sdk.wait
+    )
+    reader = MayiHuatuanCurrentSalesUiaReader(
+        port, clock=lambda: sdk.now, monotonic=lambda: sdk.elapsed, sleeper=sdk.wait
+    )
+    capture = reader.read_current_trade_day_sales_read_only(_read_request())
+    assert capture.end_marker == ("TRUSTED_EMPTY" if empty else "NO_MORE")
+    assert sdk.page == "home" and "readonly-back" in sdk.actions
+    assert "订单管理" not in sdk.actions and "wheel" not in sdk.actions
+    # Historical Closing always uses order navigation, regardless of source phase.
+    assert reader.read_orders_read_only(
+        _read_request()
+    ).selected_platform_trade_date == date(2026, 10, 4)
+
+
 @pytest.mark.parametrize("windows,login", [(0, False), (2, False), (1, True)])
 def test_missing_ambiguous_or_login_window_never_receives_input(windows, login):
     sdk = Desktop(windows=windows, login=login)
@@ -432,6 +494,50 @@ def wrong_date_worker(connection, request, seconds, uri_file):
         )
     )
     connection.close()
+
+
+def frozen_capture_worker(connection, request, seconds, uri_file):
+    connection.send(
+        (
+            "capture",
+            CurrentTradeDaySalesCapture(
+                request.requested_platform_trade_date,
+                FROZEN_NOW,
+                FROZEN_NOW,
+                (CurrentTradeDaySalesRow("合成玫瑰甲", "D级", 2),),
+                "扎",
+                True,
+                "NO_MORE",
+                "OWNER_CONFIRMED_SALES_DAY",
+                "a" * 64,
+                "b" * 64,
+            ),
+        )
+    )
+    connection.close()
+
+
+def order_takeover_worker(connection, request, seconds, uri_file):
+    connection.send(("capture", None))
+    connection.close()
+
+
+@pytest.mark.parametrize("worker", [frozen_capture_worker, order_takeover_worker])
+def test_current_sales_uses_bounded_worker_and_leaves_historical_contract_intact(
+    worker,
+):
+    reader = WindowsMayiHuatuanOrderReader(
+        current_sales_worker_target=worker, worker_target=capture_worker
+    )
+    result = reader.read_current_trade_day_sales_read_only(_read_request())
+    assert (
+        result is None
+        if worker == order_takeover_worker
+        else isinstance(result, CurrentTradeDaySalesCapture)
+    )
+    assert isinstance(
+        reader.read_orders_read_only(_read_request()), MayiHuatuanOrderPageCapture
+    )
 
 
 def test_disposable_process_returns_capture_and_maintains_host_heartbeat():

@@ -28,11 +28,12 @@ from app.adapters.mayi_huatuan_order import (
     OrderReadOnlyRequest,
 )
 from app.adapters.mayi_huatuan_uia import (
-    MayiHuatuanOrderUiaReader,
+    MayiHuatuanCurrentSalesUiaReader,
     OrderUiaSnapshot,
     UiaReadError,
     _tokens,
 )
+from app.services.current_sales_observation import CurrentTradeDaySalesCapture
 
 SAFE_FAILURE_CODES = frozenset(
     {
@@ -53,6 +54,11 @@ SAFE_FAILURE_CODES = frozenset(
         "WINDOWS_UIA_FOCUS_CHANGED",
         "WINDOWS_UIA_FILTERED_ORDERS",
         "WINDOWS_UIA_SEARCH_SCOPE_UNAVAILABLE",
+        "UIA_FROZEN_COVERAGE_UNQUALIFIED",
+        "UIA_FROZEN_TARGET_DATE_MISMATCH",
+        "UIA_FROZEN_WINDOW_CHANGED",
+        "UIA_FROZEN_SUMMARY_CHANGED",
+        "UIA_FROZEN_PAGE_NOT_STABLE",
     }
 )
 
@@ -262,6 +268,15 @@ class WindowsOrderUiaPort:
         self._require_unfiltered_orders(nodes)
         return OrderUiaSnapshot(self._tree(nodes), self.clock())
 
+    def observe_home_page(self):
+        return self._call(self._observe_page)
+
+    def observe_frozen_sales_page(self):
+        return self._call(self._observe_page)
+
+    def _observe_page(self):
+        return OrderUiaSnapshot(self._tree(self._refresh()), self.clock())
+
     def _require_unfiltered_orders(self, nodes):
         try:
             tokens = _tokens(self._tree(nodes))
@@ -403,7 +418,10 @@ class WindowsOrderUiaPort:
     def open_order_date_read_only(self, target):
         return self._call(lambda: self._open_order_date_read_only(target))
 
-    def _open_order_date_read_only(self, target):
+    def open_home_read_only(self):
+        return self._call(self._open_home_read_only)
+
+    def _open_home_read_only(self):
         try:
             self._refresh()
         except UiaReadError as exc:
@@ -420,10 +438,57 @@ class WindowsOrderUiaPort:
             self.sleeper(1)
             self._refresh()
         self._activate()
+        nodes = self._refresh()
+        frames = [
+            i
+            for i, n in enumerate(nodes)
+            if n.kind == "DocumentControl" and n.name == "Page-Frame"
+        ]
+        if not frames:
+            raise UiaReadError("WINDOWS_UIA_NAVIGATION_NOT_CONFIRMED")
+        start = frames[-1]
+        if start >= 2 and nodes[start - 1].name in {"明日备货", "今日供应"}:
+            # Observed detail views have no footer. Their unlabeled back image
+            # precedes the heading immediately before the active Page-Frame.
+            back, heading = nodes[start - 2], nodes[start - 1]
+            left, top, right, bottom = nodes[0].rect
+            if (
+                not back.visible
+                or back.kind != "ImageControl"
+                or not left <= back.center[0] < heading.rect[0] < right
+                or not top <= back.center[1] < top + 0.2 * (bottom - top)
+            ):
+                raise UiaReadError("WINDOWS_UIA_NAVIGATION_NOT_CONFIRMED")
+            self._require_foreground()
+            back.control.Click(simulateMove=False, waitTime=0)
+            self._refresh()
+            self._wait_page(orders=False)
+        else:
+            self._click("首页", footer=True)
+            self._wait_page(orders=False)
+
+    def open_frozen_sales_read_only(self):
+        return self._call(self._open_frozen_sales_read_only)
+
+    def _open_frozen_sales_read_only(self):
+        tokens = _tokens(self._tree(self._refresh()))
+        if tokens.count("今日供应") != 1 or tokens.count("明日备货") != 1:
+            raise UiaReadError("WINDOWS_UIA_NAVIGATION_NOT_CONFIRMED")
+        self._click("明日备货")
+        for _ in range(40):
+            try:
+                tokens = _tokens(self.observe_frozen_sales_page().tree)
+            except UiaReadError:
+                tokens = []
+            if tokens[:3] == ["商品名称", "汇总数量", "金额"]:
+                return
+            self.sleeper(0.2)
+        raise UiaReadError("WINDOWS_UIA_NAVIGATION_NOT_CONFIRMED")
+
+    def _open_order_date_read_only(self, target):
         # Return through Home to reset the list position. Subsequent observations
         # verify the search is empty rather than assuming navigation cleared it.
-        self._click("首页", footer=True)
-        self._wait_page(orders=False)
+        self._open_home_read_only()
         self._click("订单管理", footer=True)
         self._wait_page(orders=True)
         self._click("选择日期")
@@ -458,7 +523,11 @@ class WindowsOrderUiaPort:
         self._refresh()
 
 
-def _read_worker(connection, request, max_seconds, uri_file):
+def _read_current_sales_worker(connection, request, max_seconds, uri_file):
+    return _read_worker(connection, request, max_seconds, uri_file, current_sales=True)
+
+
+def _read_worker(connection, request, max_seconds, uri_file, *, current_sales=False):
     port = None
     try:
         for stream in (sys.stdout, sys.stderr):
@@ -470,8 +539,12 @@ def _read_worker(connection, request, max_seconds, uri_file):
         import uiautomation as sdk
 
         port = WindowsOrderUiaPort(sdk, uri_file=uri_file)
-        reader = MayiHuatuanOrderUiaReader(port, max_seconds=max_seconds)
-        capture = reader.read_orders_read_only(request)
+        reader = MayiHuatuanCurrentSalesUiaReader(port, max_seconds=max_seconds)
+        capture = (
+            reader.read_current_trade_day_sales_read_only(request)
+            if current_sales
+            else reader.read_orders_read_only(request)
+        )
         connection.send(("capture", capture))
     except Exception as exc:
         # SDK exceptions can include private node names, paths, URLs or accounts.
@@ -519,6 +592,7 @@ class WindowsMayiHuatuanOrderReader:
         uri_file=None,
         context=None,
         worker_target=_read_worker,
+        current_sales_worker_target=_read_current_sales_worker,
         monotonic=time.monotonic,
     ):
         if not 1 <= max_seconds <= 300:
@@ -527,6 +601,7 @@ class WindowsMayiHuatuanOrderReader:
         self.uri_file = None if uri_file is None else str(uri_file)
         self.context = context or multiprocessing.get_context("spawn")
         self.worker_target = worker_target
+        self.current_sales_worker_target = current_sales_worker_target
         self.monotonic = monotonic
         self._wait_callback = None
         self._lock = Lock()
@@ -539,6 +614,12 @@ class WindowsMayiHuatuanOrderReader:
             raise UiaReadError("WINDOWS_UIA_CLAIM_LOST")
 
     def read_orders_read_only(self, request):
+        return self._read(request, current_sales=False)
+
+    def read_current_trade_day_sales_read_only(self, request):
+        return self._read(request, current_sales=True)
+
+    def _read(self, request, *, current_sales):
         if (
             not isinstance(request, OrderReadOnlyRequest)
             or request.execution_mode != "READ_ONLY"
@@ -555,7 +636,11 @@ class WindowsMayiHuatuanOrderReader:
             self._heartbeat()
             parent, child = self.context.Pipe(duplex=False)
             process = self.context.Process(
-                target=self.worker_target,
+                target=(
+                    self.current_sales_worker_target
+                    if current_sales
+                    else self.worker_target
+                ),
                 args=(child, request, self.max_seconds, self.uri_file),
                 daemon=True,
             )
@@ -580,12 +665,19 @@ class WindowsMayiHuatuanOrderReader:
                         and value in SAFE_FAILURE_CODES
                     ):
                         raise UiaReadError(value)
-                    if (
-                        kind != "capture"
-                        or not isinstance(value, MayiHuatuanOrderPageCapture)
-                        or value.selected_platform_trade_date
-                        != request.requested_platform_trade_date
-                    ):
+                    if current_sales:
+                        qualified = value is None or (
+                            isinstance(value, CurrentTradeDaySalesCapture)
+                            and value.platform_trade_date
+                            == request.requested_platform_trade_date
+                        )
+                    else:
+                        qualified = (
+                            isinstance(value, MayiHuatuanOrderPageCapture)
+                            and value.selected_platform_trade_date
+                            == request.requested_platform_trade_date
+                        )
+                    if kind != "capture" or not qualified:
                         raise UiaReadError("WINDOWS_UIA_READ_FAILED")
                     return value
                 if not process.is_alive():

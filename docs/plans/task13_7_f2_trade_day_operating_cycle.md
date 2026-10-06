@@ -1,7 +1,7 @@
 # Task 13.7-F2 — 完整交易日经营周期
 
 Issue：#63；上游 F1 #62 / PR #65；强制收尾 F3 #64。
-规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`。状态：LIVE WINDOWS UIA ISOLATED STOCK HOST PASS；冻结来源及整包验收未完成，最新证据见第17节。
+规划基线：`main@aaa93497ea2862fc80d303be2aeafc65227d943b`。状态：MAIN RUNNING CHAIN IMPLEMENTED / TARGETED & SAVED REAL FROZEN INPUT PASS；整包验收未完成，最新增量见第18节。
 
 ## 1. 交付原则
 
@@ -192,3 +192,11 @@ Git 外目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：`combined-order-rea
 Git 外目录 `D:\PRA_Runtime\f1_uia_exploration\20261006`：最终脚本 `windows-uia-host-search-acceptance-r2.py` SHA-256 `5326449eb6f4968946be8db69277560776f589ecbadd04223fae40a4106eb576`；通过结果 `windows-uia-search-qualified-host-result-r2.json` SHA-256 `77666aa18ed1d82717faff1bbf527c51b2fbb52882443bbe9326e1d6e0db0a0f`；前次失败摘要 `windows-uia-search-qualified-host-result.json` SHA-256 `ec91aebb890e16a59bebcef430bd26cb373e5ed1b3f3285d418b8923a7fab287`。Runtime、真实业务 Capture 和依赖目录仅在 Git 外保留，Git 中只记录实现及脱敏结论。
 
 最新状态为 **LIVE WINDOWS UIA ISOLATED STOCK HOST PASS，F1/F2整包实机验收仍未完成**。关闭了真实后台订单 port 与组合入口的缺口，仍未证明冻结期日期/覆盖及累计→订单接管；实际多屏滚动、URI 冷启动和未观察布局不由这条旅程代替。没有扩大到全量回归/完整矩阵、生产部署、真实数据迁移、通知发送、商品写、推送或 F3。日期边界定时任务保持取消，不继续等待。
+
+## 18. 冻结来源接线与同销售日接管（2026-10-07）
+
+负责人确认明日备货覆盖18:00至次日18:00本销售日、订单页12:00接管。主要业务定义见[业务合同第10.4节](../business_contract.md#104-当前销量来源与1200接管负责人确认2026-10-07)，实现、测试与Git外证据见[F1第23节](task13_7_f1_current_operating_sales_state.md#23-负责人日期口径与冻结期运行链2026-10-07)。复用现有F1/F2共同宿主和累计输入入口，补齐冻结期Reader与12:00订单路径，不新增Closing状态机或持久机制；19:00历史采集仍只调用订单方法，20:00不换日。
+
+正式组合定向验证经UIA解析取得冻结累计、单独历史Closing、重启复用两份事实，再于同销售日12:00取得新订单累计。当前值选用新订单累计，历史来源不变，两份累计不相加，库存不变。新真实Sky允许字段样本在新隔离Runtime回放正式冻结导入、重启及现有F2供给Service：结余/包装输入明确为合成，经营参考与F1同源，不操作真实供给或商品。105个不同用例的定向证据范围统一记录于F1第23节，不重复扩大测试。
+
+当前为 **MAIN RUNNING CHAIN IMPLEMENTED / TARGETED & SAVED REAL FROZEN INPUT PASS**。原日期/覆盖与接管口径依赖由负责人确认关闭，主链实现已补齐；本轮未实机运行独立Windows冻结驱动、未跨18:00/12:00连续观察，尚无未观察布局及整包矩阵证据，不宣告F1/F2整包验收完成。已有订单stock宿主实读证据保留；无生产迁移、通知发送、平台写、部署、推送或F3切换，定时任务保持取消。

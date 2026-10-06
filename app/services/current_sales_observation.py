@@ -11,7 +11,7 @@ import json
 import re
 from contextlib import closing
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 
 from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
 from app.repositories.automation_repository import (
@@ -26,6 +26,9 @@ from app.services.product_mapping import normalize_mapping_text
 
 CURRENT_SALES_ORDER_JOB_ID = "AUTOMATION-CURRENT-SALES-ORDER"
 SALES_OBSERVATION_EVENT = "CURRENT_TRADE_DAY_SALES_ACCEPTED"
+QUALIFIED_SALES_DATE_BASES = frozenset(
+    {"EXPLICIT_PAGE_DATE", "VERIFIED_CUTOFF_RESET", "OWNER_CONFIRMED_SALES_DAY"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +100,13 @@ def _normalize(capture, run, time_service, received_at):
         raise ValueError("sales observation run scope mismatch")
     if capture.unit != "扎" or capture.scope_complete is not True:
         raise ValueError("sales observation unit or completeness is unqualified")
-    if capture.date_basis not in {"EXPLICIT_PAGE_DATE", "VERIFIED_CUTOFF_RESET"}:
+    if capture.date_basis not in QUALIFIED_SALES_DATE_BASES:
         raise ValueError("sales observation date semantics are unqualified")
+    if capture.date_basis == "OWNER_CONFIRMED_SALES_DAY" and (
+        time_service.policy_registry.select(started).platform_cutoff_local_time
+        != time(18)
+    ):
+        raise ValueError("owner-confirmed sales coverage does not match time policy")
     for digest in (capture.date_evidence_sha256, capture.page_evidence_sha256):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("sales observation qualification evidence is required")

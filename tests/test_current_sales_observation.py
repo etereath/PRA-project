@@ -101,6 +101,79 @@ def test_cumulative_host_restart_then_order_takeover_keeps_inventory(tmp_path):
     assert _inventory(runtime) == before
 
 
+def test_owner_qualified_uia_runs_frozen_closing_restart_and_noon_order_takeover(tmp_path):
+    from app.adapters.mayi_huatuan_uia import MayiHuatuanCurrentSalesUiaReader
+    from tests.test_mayi_huatuan_uia import ScriptedCurrentSalesPort, _tree, _frozen, _header, _card
+
+    class Port(ScriptedCurrentSalesPort):
+        def open_order_date_read_only(self, target):
+            self.opened.append(target)
+            quantity = 5 if target == SCOPE.platform_trade_date else 9
+            header = _header(quantity, str(quantity * 4), day=target)
+            header[header.index("买家:") + 1] = "1"
+            card = _card("90001", quantity, str(quantity * 4), sequence=3)
+            card = [f"下单时间：{target.isoformat()} 09:00:00" if token.startswith("下单时间：") else token for token in card]
+            self.views = iter([_tree(header + card + ["没有更多了"])] * 2)
+
+    runtime, _, service = _runtime(tmp_path)
+    before = _inventory(runtime)
+    tokens = _frozen(quantity="7")
+    tokens[tokens.index("D")] = "A"
+    port = Port(quantity="7", frozen=[_tree(tokens)] * 2, now=NOW + timedelta(hours=2))
+    reader = MayiHuatuanCurrentSalesUiaReader(port, clock=lambda: port.now,
+        monotonic=lambda: port.elapsed, sleeper=port.advance)
+    closing = DailyClosingService(runtime)
+    closing.install_jobs(now=port.now)
+
+    def cycle(current):
+        result = current.run_cycle(reader=reader, mappings_provider=_mappings,
+            clock=lambda: port.now, owner_token="synthetic-owner-uia", regular_observation=True)
+        assert not result.errors
+
+    cycle(service)
+    frozen = service.current(now=port.now)
+    assert frozen.quantity == 7 and frozen.selected.provider == "CURRENT_TRADE_DAY_SALES"
+    assert closing.view(SCOPE.platform_trade_date)["history"][0]["quantity"] == 5
+    restarted = CurrentSalesRecoveryService(SQLiteRuntimeRepository(runtime.db_path), expected_cadence=CADENCE)
+    assert restarted.current(now=port.now) == frozen
+    calls = list(port.opened)
+    cycle(restarted)
+    assert port.opened == calls  # fresh fact and locked Closing both survive restart
+    # Noon of the SAME sales day: new cumulative orders replace, never add 7.
+    port.now = port.now.replace(hour=4, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    cycle(restarted)
+    current = restarted.current(now=port.now)
+    assert current.quantity == 9 and current.selected.provider == "CURRENT_DAY_ORDERS"
+    assert len(current.evidence) == 2
+    aggregate = CurrentSalesQueryService(runtime).read_all(platform_name=SCOPE.platform_name,
+        now=port.now, expected_cadence=CADENCE)
+    assert sum(row.quantity for row in aggregate.groups) == 9
+    assert closing.view(SCOPE.platform_trade_date)["history"][0]["quantity"] == 5
+    assert _inventory(runtime) == before
+
+
+@pytest.mark.parametrize("cutoff", [17, 18])
+def test_owner_basis_cannot_label_another_time_policy_as_18_hour_coverage(cutoff):
+    from datetime import time
+    from app.services.current_sales_observation import _normalize, CURRENT_SALES_ORDER_JOB_ID
+    from app.services.operational_time import OperationalTimePolicy
+
+    now = NOW - timedelta(hours=6)  # same date under both policies, before noon
+    time_service = OperationalTimeService(OperationalTimePolicy(
+        policy_version=f"synthetic-hour-{cutoff}", platform_cutoff_local_time=time(cutoff)))
+    context = time_service.classify(now)
+    capture = replace(_capture(now), date_basis="OWNER_CONFIRMED_SALES_DAY")
+    run = {"run_id": "synthetic-owner-policy", "job_id": CURRENT_SALES_ORDER_JOB_ID,
+           "job_type": "ORDER_SCAN", "platform_name": SCOPE.platform_name,
+           "platform_trade_date": context.platform_trade_date.isoformat(),
+           "time_policy_version": context.time_policy_version}
+    if cutoff == 17:
+        with pytest.raises(ValueError, match="coverage does not match time policy"):
+            _normalize(capture, run, time_service, now)
+    else:
+        assert _normalize(capture, run, time_service, now)["date_basis"] == capture.date_basis
+
+
 @pytest.mark.parametrize(
     "change",
     [

@@ -13,10 +13,11 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from threading import Lock
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from app.adapters.mayi_huatuan_order import (
     MayiHuatuanOrderPageCapture,
@@ -27,6 +28,7 @@ from app.adapters.mayi_huatuan_order import (
 from app.services.current_sales_observation import (
     CurrentTradeDaySalesCapture,
     CurrentTradeDaySalesRow,
+    QUALIFIED_SALES_DATE_BASES,
 )
 
 
@@ -53,6 +55,13 @@ class OrderUiaReadOnlyPort(Protocol):
     def open_order_date_read_only(self, target: date) -> None: ...
     def observe_order_page(self) -> OrderUiaSnapshot: ...
     def scroll_orders_read_only(self) -> None: ...
+
+
+class CurrentSalesUiaReadOnlyPort(OrderUiaReadOnlyPort, Protocol):
+    def open_home_read_only(self) -> None: ...
+    def observe_home_page(self) -> OrderUiaSnapshot: ...
+    def open_frozen_sales_read_only(self) -> None: ...
+    def observe_frozen_sales_page(self) -> OrderUiaSnapshot: ...
 
 
 def _tokens(tree):
@@ -500,21 +509,19 @@ class FrozenUiaPage:
     ):
         """Only trusted, independently qualified date semantics permit promotion.
 
-        This observed single-screen layout is intentionally bounded. Multi-screen
-        frozen pages and empty states still require field evidence and support.
+        This observed single-screen layout is intentionally bounded. An explicit
+        empty view requires a matching zero homepage summary as well as a date.
         """
         if (
-            not self.rows
-            or self.end_marker != "NO_MORE"
+            self.end_marker != ("NO_MORE" if self.rows else "EMPTY_VIEW")
             or homepage_unit != "扎"
             or type(homepage_quantity) is not int
             or homepage_quantity != sum(row.quantity for row in self.rows)
         ):
             raise UiaReadError("UIA_FROZEN_COVERAGE_UNQUALIFIED")
-        if date_basis not in {
-            "EXPLICIT_PAGE_DATE",
-            "VERIFIED_CUTOFF_RESET",
-        } or not re.fullmatch(r"[0-9a-f]{64}", date_evidence_sha256):
+        if date_basis not in QUALIFIED_SALES_DATE_BASES or not re.fullmatch(
+            r"[0-9a-f]{64}", date_evidence_sha256
+        ):
             raise UiaReadError("UIA_FROZEN_DATE_UNQUALIFIED")
         return CurrentTradeDaySalesCapture(
             qualified_trade_date,
@@ -523,7 +530,7 @@ class FrozenUiaPage:
             self.rows,
             "扎",
             True,
-            "NO_MORE",
+            "NO_MORE" if self.rows else "TRUSTED_EMPTY",
             date_basis,
             date_evidence_sha256,
             self.content_sha256,
@@ -540,7 +547,7 @@ def parse_frozen_uia_page(tree: str, *, observed_at: datetime) -> FrozenUiaPage:
     if end:
         body = body[:-1]
     if body == ["暂无信息"]:
-        body = []  # readable empty state, deliberately NOT trusted zero
+        body, end = [], "EMPTY_VIEW"  # diagnostics alone still do not admit zero
     rows = []
     seen = set()
     i = 0
@@ -566,3 +573,142 @@ def parse_frozen_uia_page(tree: str, *, observed_at: datetime) -> FrozenUiaPage:
         json.dumps(tokens, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     return FrozenUiaPage(tuple(rows), end, _time(observed_at), digest)
+
+
+# Explicit Owner confirmation, rather than a date inferred from a page title.
+# This policy digest records business semantics; it is not a midnight UI trace.
+FROZEN_SALES_SEMANTICS = {
+    "source": "OWNER_CONFIRMATION",
+    "confirmed_on": "2026-10-07",
+    "platform_name": MAYI_HUATUAN_PLATFORM,
+    "page": "明日备货",
+    "timezone": "Asia/Shanghai",
+    "sales_day": "previous_date_18:00_to_trade_date_18:00",
+    "order_takeover": "trade_date_12:00",
+}
+FROZEN_SALES_DATE_SHA256 = hashlib.sha256(
+    json.dumps(
+        FROZEN_SALES_SEMANTICS,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+).hexdigest()
+
+
+def current_sales_uia_phase(observed_at: datetime):
+    local = _time(observed_at).astimezone(ZoneInfo("Asia/Shanghai"))
+    day = local.date() + timedelta(days=int(local.hour >= 18))
+    return day, "ORDERS" if 12 <= local.hour < 18 else "FROZEN"
+
+
+def _homepage_frozen_summary(snapshot):
+    tokens = _tokens(snapshot.tree)
+    if tokens.count("今日供应") != 1 or tokens.count("明日备货") != 1:
+        raise UiaReadError("UIA_FROZEN_HOME_UNQUALIFIED")
+    index = tokens.index("明日备货")
+    if index + 2 >= len(tokens) or tokens[index + 2] != "扎":
+        raise UiaReadError("UIA_FROZEN_HOME_UNQUALIFIED")
+    return _integer(tokens[index + 1]), tokens[index + 2]
+
+
+class MayiHuatuanCurrentSalesUiaReader(MayiHuatuanOrderUiaReader):
+    """Current cumulative source, with the existing order reader for Closing.
+
+    The Owner-qualified source covers the same 18:00 sales day. Before 12:00
+    it reads stable homepage/detail/homepage views; afterwards the existing
+    handler reads orders and checks the actually selected target date.
+    """
+
+    port: CurrentSalesUiaReadOnlyPort
+
+    def read_current_trade_day_sales_read_only(self, request):
+        if (
+            not isinstance(request, OrderReadOnlyRequest)
+            or request.execution_mode != "READ_ONLY"
+            or request.platform_name != MAYI_HUATUAN_PLATFORM
+            or type(request.requested_platform_trade_date) is not date
+            or not request.automation_run_id
+            or not request.observation_batch_id
+        ):
+            raise UiaReadError("UIA_READER_REQUEST_SCOPE_INVALID")
+        if not self._read_lock.acquire(blocking=False):
+            raise UiaReadError("UIA_READER_ALREADY_READING")
+        try:
+            started = _time(self.clock())
+            phase = current_sales_uia_phase(started)
+            if phase[0] != request.requested_platform_trade_date:
+                raise UiaReadError("UIA_FROZEN_TARGET_DATE_MISMATCH")
+            self._heartbeat()
+            if phase[1] == "ORDERS":
+                return None  # eligibility time never substitutes for order readback
+            deadline = self.monotonic() + self.max_seconds
+            remaining, last_observed = [self.max_observations], [None]
+
+            def stable(observe, parse):
+                previous = None
+                while self.monotonic() < deadline and remaining[0] > 0:
+                    self._heartbeat()
+                    if current_sales_uia_phase(self.clock()) != phase:
+                        raise UiaReadError("UIA_FROZEN_WINDOW_CHANGED")
+                    snapshot = self._port_call(observe)
+                    remaining[0] -= 1
+                    if self.monotonic() >= deadline:
+                        raise UiaReadError("UIA_READER_TIME_BUDGET_EXCEEDED")
+                    if not isinstance(snapshot, OrderUiaSnapshot):
+                        raise UiaReadError("UIA_READER_SNAPSHOT_INVALID")
+                    observed = _time(snapshot.observed_at)
+                    if not started <= observed <= _time(self.clock()) or (
+                        last_observed[0] is not None and observed <= last_observed[0]
+                    ):
+                        raise UiaReadError("UIA_READER_SNAPSHOT_STALE")
+                    last_observed[0] = observed
+                    if current_sales_uia_phase(observed) != phase:
+                        raise UiaReadError("UIA_FROZEN_WINDOW_CHANGED")
+                    try:
+                        parsed = parse(snapshot)
+                    except UiaReadError:
+                        previous = None
+                    else:
+                        signature = (
+                            parsed.content_sha256
+                            if isinstance(parsed, FrozenUiaPage)
+                            else parsed
+                        )
+                        if (
+                            previous is not None
+                            and signature == previous[0]
+                            and (observed - previous[1]).total_seconds()
+                            >= self.poll_seconds
+                        ):
+                            self._heartbeat()
+                            return parsed
+                        previous = (signature, observed)
+                    self.sleeper(
+                        min(self.poll_seconds, max(0, deadline - self.monotonic()))
+                    )
+                raise UiaReadError("UIA_FROZEN_PAGE_NOT_STABLE")
+
+            self._port_call(self.port.open_home_read_only)
+            before = stable(self.port.observe_home_page, _homepage_frozen_summary)
+            self._port_call(self.port.open_frozen_sales_read_only)
+            page = stable(
+                self.port.observe_frozen_sales_page,
+                lambda s: parse_frozen_uia_page(s.tree, observed_at=s.observed_at),
+            )
+            self._port_call(self.port.open_home_read_only)
+            after = stable(self.port.observe_home_page, _homepage_frozen_summary)
+            if current_sales_uia_phase(self.clock()) != phase:
+                raise UiaReadError("UIA_FROZEN_WINDOW_CHANGED")
+            if before != after:
+                raise UiaReadError("UIA_FROZEN_SUMMARY_CHANGED")
+            capture = page.to_capture(
+                qualified_trade_date=phase[0],
+                date_basis="OWNER_CONFIRMED_SALES_DAY",
+                date_evidence_sha256=FROZEN_SALES_DATE_SHA256,
+                homepage_quantity=before[0],
+                homepage_unit=before[1],
+            )
+            return replace(capture, scan_started_at=started)
+        finally:
+            self._read_lock.release()
