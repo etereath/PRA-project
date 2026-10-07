@@ -436,14 +436,15 @@ class ScriptedCurrentSalesPort(ScriptedOrderPort):
 @pytest.mark.parametrize(
     "local_hour,local_minute,offset,phase",
     [
-        (11, 59, 0, "FROZEN"),
+        (11, 59, 0, "ORDERS"),
         (12, 0, 0, "ORDERS"),
         (17, 59, 0, "ORDERS"),
         (18, 0, 1, "FROZEN"),
-        (0, 0, 0, "FROZEN"),
+        (23, 59, 1, "FROZEN"),
+        (0, 0, 0, "ORDERS"),
     ],
 )
-def test_current_source_uses_sales_day_and_noon_takeover(
+def test_current_source_uses_sales_day_and_midnight_order_attempt(
     local_hour, local_minute, offset, phase
 ):
     observed = datetime(
@@ -527,33 +528,60 @@ def test_frozen_zero_requires_stable_explicit_empty_and_home_zero():
     assert capture.rows == () and capture.end_marker == "TRUSTED_EMPTY"
 
 
-def test_frozen_scan_crossing_noon_is_rejected():
+def test_frozen_scan_crossing_midnight_order_attempt_boundary_is_rejected():
     port = ScriptedCurrentSalesPort(
-        now=datetime(2026, 10, 4, 3, 59, 59, tzinfo=timezone.utc)
+        now=datetime(2026, 10, 3, 15, 59, 59, tzinfo=timezone.utc)
     )
     with pytest.raises(UiaReadError, match="WINDOW_CHANGED"):
         port.reader().read_current_trade_day_sales_read_only(_read_request())
 
 
-def test_midnight_does_not_change_the_sales_day_or_frozen_source():
+def test_midnight_changes_read_attempt_but_not_the_sales_day():
+    before = datetime(2026, 10, 3, 15, 59, 59, tzinfo=timezone.utc)
+    after = before + timedelta(seconds=1)
+    assert current_sales_uia_phase(before) == (DAY, "FROZEN")
+    assert current_sales_uia_phase(after) == (DAY, "ORDERS")
+
+
+@pytest.mark.parametrize("hour", [16, 4])
+def test_after_midnight_returns_order_path_without_touching_frozen_page(hour):
+    day = 3 if hour == 16 else 4
     port = ScriptedCurrentSalesPort(
-        now=datetime(2026, 10, 3, 15, 59, 59, tzinfo=timezone.utc)
+        now=datetime(2026, 10, day, hour, tzinfo=timezone.utc)
     )
-    capture = port.reader().read_current_trade_day_sales_read_only(_read_request())
-    assert (
-        capture.platform_trade_date == DAY
-        and capture.scan_completed_at.date() == FROZEN_NOW.date()
-    )
-
-
-def test_after_noon_returns_order_path_without_touching_frozen_page():
-    port = ScriptedCurrentSalesPort(now=datetime(2026, 10, 4, 4, tzinfo=timezone.utc))
     assert port.reader().read_current_trade_day_sales_read_only(_read_request()) is None
     assert port.opened == []
     with pytest.raises(UiaReadError, match="TARGET_DATE_MISMATCH"):
         port.reader().read_current_trade_day_sales_read_only(
             _read_request(DAY - timedelta(days=1))
         )
+
+
+def test_after_midnight_qualified_orders_replace_frozen_empty_without_false_zero():
+    class Port(ScriptedCurrentSalesPort):
+        def open_order_date_read_only(self, target):
+            self.opened.append(target)
+            card = _card("90001", 3, "12")
+            card = [
+                "下单时间：2026-10-03 21:02:06"
+                if token.startswith("下单时间：")
+                else token
+                for token in card
+            ]
+            self.views = iter([_tree(_header() + card + ["没有更多了"])] * 2)
+
+    port = Port(
+        now=datetime(2026, 10, 3, 16, 30, tzinfo=timezone.utc),
+        quantity="0",
+        frozen=[_tree(["商品名称", "汇总数量", "金额", "暂无信息"])] * 2,
+    )
+    reader = port.reader()
+    request = _read_request()
+    assert reader.read_current_trade_day_sales_read_only(request) is None
+    capture = reader.read_orders_read_only(request)
+    assert sum(row.order_qty for row in capture.rows) == 3
+    assert capture.selected_platform_trade_date == DAY
+    assert port.opened == [DAY]  # no frozen empty read or synthetic zero
 
 
 def test_frozen_reader_claim_loss_and_stale_capture_fail_closed():

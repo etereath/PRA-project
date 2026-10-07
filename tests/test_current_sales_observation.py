@@ -101,7 +101,7 @@ def test_cumulative_host_restart_then_order_takeover_keeps_inventory(tmp_path):
     assert _inventory(runtime) == before
 
 
-def test_owner_qualified_uia_runs_frozen_closing_restart_and_noon_order_takeover(tmp_path):
+def test_owner_qualified_uia_runs_frozen_closing_restart_and_midnight_order_attempt(tmp_path):
     from app.adapters.mayi_huatuan_uia import MayiHuatuanCurrentSalesUiaReader
     from tests.test_mayi_huatuan_uia import ScriptedCurrentSalesPort, _tree, _frozen, _header, _card
 
@@ -112,7 +112,7 @@ def test_owner_qualified_uia_runs_frozen_closing_restart_and_noon_order_takeover
             header = _header(quantity, str(quantity * 4), day=target)
             header[header.index("买家:") + 1] = "1"
             card = _card("90001", quantity, str(quantity * 4), sequence=3)
-            card = [f"下单时间：{target.isoformat()} 09:00:00" if token.startswith("下单时间：") else token for token in card]
+            card = [f"下单时间：{target.isoformat()} 00:00:00" if token.startswith("下单时间：") else token for token in card]
             self.views = iter([_tree(header + card + ["没有更多了"])] * 2)
 
     runtime, _, service = _runtime(tmp_path)
@@ -139,8 +139,8 @@ def test_owner_qualified_uia_runs_frozen_closing_restart_and_noon_order_takeover
     calls = list(port.opened)
     cycle(restarted)
     assert port.opened == calls  # fresh fact and locked Closing both survive restart
-    # Noon of the SAME sales day: new cumulative orders replace, never add 7.
-    port.now = port.now.replace(hour=4, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    # Midnight of the SAME sales day: qualified orders replace, never add 7.
+    port.now = port.now.replace(hour=16, minute=0, second=0, microsecond=0)
     cycle(restarted)
     current = restarted.current(now=port.now)
     assert current.quantity == 9 and current.selected.provider == "CURRENT_DAY_ORDERS"

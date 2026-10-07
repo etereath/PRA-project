@@ -650,7 +650,6 @@ FROZEN_SALES_SEMANTICS = {
     "page": "明日备货",
     "timezone": "Asia/Shanghai",
     "sales_day": "previous_date_18:00_to_trade_date_18:00",
-    "order_takeover": "trade_date_12:00",
 }
 FROZEN_SALES_DATE_SHA256 = hashlib.sha256(
     json.dumps(
@@ -663,9 +662,15 @@ FROZEN_SALES_DATE_SHA256 = hashlib.sha256(
 
 
 def current_sales_uia_phase(observed_at: datetime):
+    """Choose a read attempt, not assert the platform's precise rollover time.
+
+    Live target-date orders were complete shortly after midnight while frozen
+    sales were empty. Do not promote that empty view to zero before noon.
+    The order reader must still qualify actual date, scope, summary and tail.
+    """
     local = _time(observed_at).astimezone(ZoneInfo("Asia/Shanghai"))
     day = local.date() + timedelta(days=int(local.hour >= 18))
-    return day, "ORDERS" if 12 <= local.hour < 18 else "FROZEN"
+    return day, "ORDERS" if local.hour < 18 else "FROZEN"
 
 
 def _homepage_frozen_summary(snapshot):
@@ -681,9 +686,10 @@ def _homepage_frozen_summary(snapshot):
 class MayiHuatuanCurrentSalesUiaReader(MayiHuatuanOrderUiaReader):
     """Current cumulative source, with the existing order reader for Closing.
 
-    The Owner-qualified source covers the same 18:00 sales day. Before 12:00
-    it reads stable homepage/detail/homepage views; afterwards the existing
-    handler reads orders and checks the actually selected target date.
+    The Owner-qualified source covers the same 18:00 sales day. Evening views
+    use stable homepage/detail/homepage reads. From local midnight the existing
+    handler attempts orders and checks the actually selected target date.
+    Unavailable or incomplete orders fail closed; frozen empty is no fallback.
     """
 
     port: CurrentSalesUiaReadOnlyPort
