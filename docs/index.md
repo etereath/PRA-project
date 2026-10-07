@@ -17,6 +17,7 @@
 
 ## 实现与运维参考
 
+- [MP-RO1 独立 UIA 销售记录](uia_sales_recorder.md)、[施工计划](plans/mp_ro1_uia_sales_recorder.md)：本地采样、定时启停与后续主服务接管边界
 - [核心 wheel / ShadowBot 部署](core_wheel_shadowbot_deployment.md)
 - [环境变量](runtime_environment_variables.md)、[Core CI](core_ci.md)
 - [Queue / Worker 运维](shadowbot_file_queue_operations.md)、[上下架集成](shadowbot_listing_status_integration.md)

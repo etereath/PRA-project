@@ -8,6 +8,8 @@ scripts/local_env.ps1
 shadowbot/test2/shadowbot_worker_config.json
 
 data/runtime/
+data/uia_sales/
+uia_sales.local.json
 *.sqlite3
 *.db
 

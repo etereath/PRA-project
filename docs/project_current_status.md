@@ -1,6 +1,12 @@
 # PRA 当前阶段与验证状态
 
-角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-03。
+角色：Current Status；项目进度与验证状态的唯一维护页。仅在阶段、范围、blocker 或验证结论发生实质变化时更新；即时 Head/CI 以 GitHub 为准，`index.md` 仅负责索引。更新于 2026-10-07。
+
+## MP-RO1 独立 UIA 销售采样（2026-10-07）
+
+基于 `main@aaa93497ea2862fc80d303be2aeafc65227d943b`，隔离分支 `codex/mp-ro1-sales-recorder` 已实现独立 CLI、三平台只读 Reader、本地不可覆盖 JSON、可重建 UTF-8-SIG CSV、禁用状态的 Windows 任务模板、桌面串行和有界进程退出。当前为 **LOCAL IMPLEMENTED / TARGETED VERIFIED / REAL SAMPLES RECORDED**。三个直接测试文件分批验证：读取14项、记录10项、Windows进程4项通过；实际取得蚂蚁订单页、寻梦今日明确空态、锦成自营送货日汇总/6行，锦成无明确列表终点保持 PARTIAL。18:01～18:04 实际定时3轮、9份平台快照，未重叠；临时任务已移除，自有采集进程0。补齐桌面快捷方式打开、复用登录态及人工恢复说明；寻梦关闭窗口后独立重开并采集已通过。最终代码整轮再次取得三平台记录，详见[运行与接入说明](uia_sales_recorder.md)。寻梦非空行、失效登录恢复、长期无人值守和主服务共存未实机验证；不改变 F1/F2/F3/S3 的范围和结论，未接生产 Runtime、未做经营写入、未 push/merge/部署或运行全量回归。
+
+## 既有阶段记录
 
 PR [#47](https://github.com/etereath/PRA-project/pull/47)、RM0 交付 PR [#49](https://github.com/etereath/PRA-project/pull/49)、收口 PR [#50](https://github.com/etereath/PRA-project/pull/50)、Authority Contract PR [#52](https://github.com/etereath/PRA-project/pull/52)、Runtime Product/Mapping Authority PR [#53](https://github.com/etereath/PRA-project/pull/53) 与开发资源治理 PR [#56](https://github.com/etereath/PRA-project/pull/56) 均已合并。2026-09-09 PR #54 已同步 current `main@0b1135787ac33c3c6c96531f874924418924bb8a` 并开始 Task 13.7-2C。Task 13.7-1 Implementation Review = **PASS**，P1-47-01、P2-47-01、P2-47-02 均 **CLOSED**。代码和 RM0 记录已进入 main；RM1-A 真实 READ_ONLY 已通过。RM1-B 首次授权在提交前以 `OLD_PRICE_PARSE_FAILED / NOT_STARTED` 失败，相关列表筛选、Web 责任表达及固定价格新鲜度门禁已经修复；2026-09-08 负责人重新授权后，`AISHA-B-60-Z` 已通过唯一一次真实提交由 `10.80` 调整为 `10.30`，写后独立回读、Importer、Archive、锁释放及持久 continuation 收口均为 **VERIFIED**。
 
