@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from app.adapters.uia_sales import ReadFailure
+from app import uia_sales_recorder as recorder
 from app.uia_sales_recorder import (
     export_csv,
     load_config,
@@ -76,6 +77,122 @@ def test_latest_failure_does_not_replace_last_success_or_export_as_zero(tmp_path
     )
     value = json.loads(Path(second["records"][0]).read_text(encoding="utf-8"))
     assert "quantity" not in value and "viewports" not in value
+
+
+def test_jincheng_dual_range_keeps_delivery_day_history_and_status_separate(
+    tmp_path, monkeypatch
+):
+    cfg = config(tmp_path)
+    config_path = tmp_path / "sampler.json"
+    config_path.write_text(
+        json.dumps({"platforms": {"jincheng": "both"}, "output": str(tmp_path)}),
+        encoding="utf-8",
+    )
+    cfg["platforms"] = load_config(config_path)["platforms"]
+    clock = ["2026-11-19T19:00:00+08:00"]
+    monkeypatch.setattr(recorder, "now", lambda: clock[0])
+    calls = []
+
+    def collector(platform, requested, _):
+        calls.append((platform, requested))
+        if len(calls) == 4:
+            raise ReadFailure("PERMISSION_DENIED")
+        next_day = requested == "明日送货"
+        day = "2026-11-20" if next_day or len(calls) >= 3 else "2026-11-19"
+        return {
+            "status": "PARTIAL",
+            "range_confirmed": True,
+            "range_text": day,
+            "channel": "自营",
+            "viewports": [{"rows": [], "header_quantity": "7" if next_day else "9"}],
+        }
+
+    first = run_round(cfg, collector=collector, mutex=nullcontext())
+    clock[0] = "2026-11-20T00:03:00+08:00"
+    second = run_round(cfg, collector=collector, mutex=nullcontext())
+    assert calls == [
+        ("jincheng", "今日送货"),
+        ("jincheng", "明日送货"),
+        ("jincheng", "今日送货"),
+        ("jincheng", "明日送货"),
+    ]
+    assert first["ok"] and not second["ok"]
+    dates = second["latest"]["jincheng"]["delivery_dates"]
+    assert dates["2026-11-19"]["last_success_path"] == first["records"][0]
+    assert dates["2026-11-20"]["last_success_path"] == second["records"][0]
+    assert dates["2026-11-21"]["last_status"] == "FAILED"
+    assert dates["2026-11-21"]["last_success_at"] == ""
+
+    failing_path, _, _ = export_csv(tmp_path, delivery_date="2026-11-21")
+    with failing_path.open(encoding="utf-8-sig", newline="") as stream:
+        failure = next(csv.DictReader(stream))
+    assert failure["requested_delivery_date"] == "2026-11-21"
+    assert failure["delivery_date"] == "" and failure["quantity"] == ""
+
+    path, _, _ = export_csv(tmp_path, delivery_date="2026-11-20")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert {
+        (row["delivery_date"], row["requested_range"], row["quantity"]) for row in rows
+    } == {
+        ("2026-11-20", "明日送货", "7"),
+        ("2026-11-20", "今日送货", "9"),
+    }
+
+
+def test_jincheng_dual_range_does_not_rebase_second_read_at_midnight(
+    tmp_path, monkeypatch
+):
+    cfg = config(tmp_path)
+    cfg["platforms"] = {"jincheng": "both"}
+    clock = ["2026-11-19T23:59:50+08:00"]
+    monkeypatch.setattr(recorder, "now", lambda: clock[0])
+    calls = []
+
+    def collector(platform, requested, _):
+        calls.append((platform, requested))
+        clock[0] = "2026-11-20T00:00:10+08:00"
+        return {
+            "status": "PARTIAL",
+            "range_confirmed": True,
+            "range_text": "2026-11-19",
+            "viewports": [{"rows": [], "header_quantity": "0"}],
+        }
+
+    result = run_round(cfg, collector=collector, mutex=nullcontext())
+    first, second = [
+        json.loads(Path(path).read_text(encoding="utf-8")) for path in result["records"]
+    ]
+    assert calls == [("jincheng", "今日送货")]
+    assert (first["status"], first["reason"]) == (
+        "FAILED",
+        "DELIVERY_DATE_CHANGED_DURING_SCAN",
+    )
+    assert (second["status"], second["reason"], second["requested_delivery_date"]) == (
+        "SKIPPED",
+        "ROUND_DELIVERY_DATE_CHANGED",
+        "2026-11-20",
+    )
+    assert "viewports" not in first and "viewports" not in second
+
+
+def test_jincheng_rejects_old_delivery_date_left_in_the_ui(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    cfg["platforms"] = {"jincheng": "明日送货"}
+    monkeypatch.setattr(recorder, "now", lambda: "2026-11-19T20:00:00+08:00")
+    result = run_round(
+        cfg,
+        collector=lambda *args: {
+            "status": "PARTIAL",
+            "range_confirmed": True,
+            "range_text": "2026-11-19",
+            "viewports": [{"rows": [], "header_quantity": "15"}],
+        },
+        mutex=nullcontext(),
+    )
+    row = json.loads(Path(result["records"][0]).read_text(encoding="utf-8"))
+    assert row["reason"] == "REQUESTED_RANGE_MISMATCH"
+    assert row["requested_delivery_date"] == "2026-11-20" and "viewports" not in row
 
 
 def test_global_desktop_failure_skips_remaining_platforms(tmp_path):
@@ -188,19 +305,30 @@ def test_summary_cli_standalone_without_sdk_or_runtime(tmp_path):
 
 def test_missing_window_launches_only_after_child_exit_outside_job(monkeypatch):
     import app.uia_process as module
+
     calls = []
+
     def bounded(*a, **kw):
         calls.append("bounded_returned")
-        return {"error": "WINDOW_MISSING"} if len(calls) == 1 else {"status": "PARTIAL", "viewports": []}
+        return (
+            {"error": "WINDOW_MISSING"}
+            if len(calls) == 1
+            else {"status": "PARTIAL", "viewports": []}
+        )
+
     monkeypatch.setattr(module, "bounded_child", bounded)
     monkeypatch.setattr(module, "Mutex", lambda *a: nullcontext())
-    monkeypatch.setattr(module, "launch_shortcut", lambda p: calls.append("launch_" + p))
+    monkeypatch.setattr(
+        module, "launch_shortcut", lambda p: calls.append("launch_" + p)
+    )
     assert module.collect_in_child("xunmeng", "今日", 90)["status"] == "PARTIAL"
     assert calls == ["bounded_returned", "launch_xunmeng", "bounded_returned"]
 
 
 def test_incomplete_json_is_reported_corrupt_not_zero(tmp_path):
     target = tmp_path / "runs/xunmeng/2026-10-07/incomplete.json"
-    publish_json(target, {"schema_version": 1, "platform": "xunmeng", "status": "SUCCESS"})
+    publish_json(
+        target, {"schema_version": 1, "platform": "xunmeng", "status": "SUCCESS"}
+    )
     records, corrupt = read_history(tmp_path)
     assert records == [] and corrupt == 1

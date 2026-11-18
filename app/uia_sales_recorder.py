@@ -11,7 +11,7 @@ import os
 import sys
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -19,10 +19,22 @@ from app.adapters.uia_sales import DEFAULT_RANGES, PLATFORMS, RANGES, ReadFailur
 
 ROOT = Path(__file__).resolve().parents[1]
 TZ = ZoneInfo("Asia/Shanghai")
+JINCHENG_DUAL_RANGE = "both"
+JINCHENG_DELIVERY_RANGES = ("今日送货", "明日送货")
 
 
 def now():
     return datetime.now(TZ).isoformat(timespec="milliseconds")
+
+
+def _capture_requests(platforms):
+    """Expand the opt-in round setting without changing individual Reader calls."""
+    for platform, selection in platforms.items():
+        if platform == "jincheng" and selection == JINCHENG_DUAL_RANGE:
+            for requested in JINCHENG_DELIVERY_RANGES:
+                yield platform, requested
+        else:
+            yield platform, selection
 
 
 def version():
@@ -62,7 +74,11 @@ def load_config(path):
     if (
         not isinstance(platforms, dict)
         or not platforms
-        or any(k not in PLATFORMS or v not in RANGES[k] for k, v in platforms.items())
+        or any(
+            k not in PLATFORMS
+            or (v not in RANGES[k] and (k, v) != ("jincheng", JINCHENG_DUAL_RANGE))
+            for k, v in platforms.items()
+        )
     ):
         raise ValueError("PLATFORM_RANGE_INVALID")
     seconds = config.get("timeout_seconds", 90)
@@ -125,8 +141,10 @@ def record_attempt(
     skip=None,
     run_id=None,
     trigger="manual",
+    jincheng_round_date=None,
 ):
     started = now()
+    local = datetime.fromisoformat(started).astimezone(TZ)
     record = {
         "schema_version": 1,
         "record_id": uuid.uuid4().hex,
@@ -138,20 +156,39 @@ def record_attempt(
         "program_version": version(),
         "trigger": trigger,
     }
+    target_delivery = None
+    if platform == "jincheng" and requested in JINCHENG_DELIVERY_RANGES:
+        base = jincheng_round_date or local.date()
+        target_delivery = base + timedelta(
+            days=JINCHENG_DELIVERY_RANGES.index(requested)
+        )
+        record["requested_delivery_date"] = target_delivery.isoformat()
     stop_round = False
+    finished = None
     try:
         if skip:
             record.update(status="SKIPPED", reason=skip)
+        elif target_delivery and local.date() != base:
+            record.update(status="SKIPPED", reason="ROUND_DELIVERY_DATE_CHANGED")
         else:
-            record.update(collector(platform, requested, seconds))
+            capture = collector(platform, requested, seconds)
+            finished = now()
+            if target_delivery and capture["status"] in {"SUCCESS", "PARTIAL"}:
+                if datetime.fromisoformat(finished).astimezone(TZ).date() != base:
+                    raise ReadFailure("DELIVERY_DATE_CHANGED_DURING_SCAN")
+                if (
+                    capture.get("range_confirmed") is not True
+                    or capture.get("range_text") != target_delivery.isoformat()
+                ):
+                    raise ReadFailure("REQUESTED_RANGE_MISMATCH")
+            record.update(capture)
     except ReadFailure as exc:
         record.update(status="FAILED", reason=exc.code)
         stop_round = exc.stop_round
     except Exception:
         record.update(status="FAILED", reason="COLLECTOR_FAILED")
         stop_round = True
-    record["finished_at"] = now()
-    local = datetime.fromisoformat(started)
+    record["finished_at"] = finished or now()
     path = (
         Path(output)
         / "runs"
@@ -163,7 +200,22 @@ def record_attempt(
     return record, path, stop_round
 
 
-def read_history(output, *, platform=None, since=None, until=None):
+def _delivery_scope_date(value):
+    if value["platform"] != "jincheng":
+        return ""
+    if value["status"] in {"SUCCESS", "PARTIAL"}:
+        raw = value.get("range_text") if value.get("range_confirmed") is True else None
+    else:
+        raw = value.get("requested_delivery_date")
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return raw if date.fromisoformat(raw).isoformat() == raw else ""
+    except ValueError:
+        return ""
+
+
+def read_history(output, *, platform=None, since=None, until=None, delivery_date=None):
     records, corrupt = [], 0
     for path in sorted((Path(output) / "runs").glob("*/*/*.json")):
         try:
@@ -198,6 +250,8 @@ def read_history(output, *, platform=None, since=None, until=None):
                     raise ValueError()
             if platform and value["platform"] != platform:
                 continue
+            if delivery_date and _delivery_scope_date(value) != delivery_date:
+                continue
             if (
                 since
                 and stamp.date().isoformat() < since
@@ -215,32 +269,40 @@ def read_history(output, *, platform=None, since=None, until=None):
 def latest_state(records, max_age_minutes):
     state = {}
     for value, path in records:
-        entry = state.setdefault(
-            value["platform"], {"last_success_at": "", "last_success_path": ""}
-        )
-        entry.update(
-            last_attempt_at=value["started_at"],
-            last_status=value["status"],
-            last_reason=value.get("reason", ""),
-        )
-        if value["status"] in {"SUCCESS", "PARTIAL"}:
+        platform = state.setdefault(value["platform"], {})
+        entries = [platform]
+        if selected_date := _delivery_scope_date(value):
+            entries.append(
+                platform.setdefault("delivery_dates", {}).setdefault(selected_date, {})
+            )
+        for entry in entries:
+            entry.setdefault("last_success_at", "")
+            entry.setdefault("last_success_path", "")
             entry.update(
-                last_success_at=value["started_at"],
-                last_success_path=str(path),
-                last_success_status=value["status"],
+                last_attempt_at=value["started_at"],
+                last_status=value["status"],
+                last_reason=value.get("reason", ""),
             )
-    for entry in state.values():
-        stamp = entry["last_success_at"]
-        entry["freshness"] = (
-            "NO_SUCCESS"
-            if not stamp
-            else (
-                "STALE"
-                if datetime.now(TZ) - datetime.fromisoformat(stamp)
-                > timedelta(minutes=max_age_minutes)
-                else "RECENT_SAMPLE"
+            if value["status"] in {"SUCCESS", "PARTIAL"}:
+                entry.update(
+                    last_success_at=value["started_at"],
+                    last_success_path=str(path),
+                    last_success_status=value["status"],
+                )
+    checked_at = datetime.now(TZ)
+    for platform in state.values():
+        for entry in (platform, *platform.get("delivery_dates", {}).values()):
+            stamp = entry["last_success_at"]
+            entry["freshness"] = (
+                "NO_SUCCESS"
+                if not stamp
+                else (
+                    "STALE"
+                    if checked_at - datetime.fromisoformat(stamp)
+                    > timedelta(minutes=max_age_minutes)
+                    else "RECENT_SAMPLE"
+                )
             )
-        )
     return state
 
 
@@ -249,8 +311,18 @@ def _csv_safe(value):
     return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
-def export_csv(output, *, platform=None, since=None, until=None, max_age_minutes=60):
-    records, corrupt = read_history(output, platform=platform, since=since, until=until)
+def export_csv(
+    output,
+    *,
+    platform=None,
+    since=None,
+    until=None,
+    delivery_date=None,
+    max_age_minutes=60,
+):
+    records, corrupt = read_history(
+        output, platform=platform, since=since, until=until, delivery_date=delivery_date
+    )
     state = latest_state(records, max_age_minutes)
     buffer = io.StringIO(newline="")
     fields = [
@@ -260,6 +332,9 @@ def export_csv(output, *, platform=None, since=None, until=None, max_age_minutes
         "finished_at",
         "source",
         "range",
+        "requested_range",
+        "requested_delivery_date",
+        "delivery_date",
         "channel",
         "status",
         "reason",
@@ -283,6 +358,7 @@ def export_csv(output, *, platform=None, since=None, until=None, max_age_minutes
     writer = csv.DictWriter(buffer, fieldnames=fields)
     writer.writeheader()
     for value, path in records:
+        delivery_scope = _delivery_scope_date(value)
         common = {
             "platform": value["platform_name"],
             "record_id": value["record_id"],
@@ -290,6 +366,11 @@ def export_csv(output, *, platform=None, since=None, until=None, max_age_minutes
             "finished_at": value["finished_at"],
             "source": value.get("source", ""),
             "range": value.get("range_text", ""),
+            "requested_range": value.get("requested_range", ""),
+            "requested_delivery_date": value.get("requested_delivery_date", ""),
+            "delivery_date": delivery_scope
+            if value["status"] in {"SUCCESS", "PARTIAL"}
+            else "",
             "channel": value.get("channel", ""),
             "status": value["status"],
             "reason": value.get("reason", ""),
@@ -297,9 +378,12 @@ def export_csv(output, *, platform=None, since=None, until=None, max_age_minutes
             "limitations": "; ".join(value.get("limitations", [])),
             "path": str(path),
         }
+        status = state[value["platform"]]
+        if value["platform"] == "jincheng":
+            status = status.get("delivery_dates", {}).get(delivery_scope, {})
         common.update(
             {
-                k: state[value["platform"]][k]
+                k: status.get(k, "")
                 for k in (
                     "last_attempt_at",
                     "last_status",
@@ -369,15 +453,17 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
         mutex = Mutex(ROUND_MUTEX)
     run_id, published = uuid.uuid4().hex, []
     reason = None
+    requests = tuple(_capture_requests(config["platforms"]))
+    local_started = datetime.fromisoformat(now()).astimezone(TZ)
     try:
         with mutex:
-            local_time = datetime.now(TZ).strftime("%H:%M")
+            local_time = local_started.strftime("%H:%M")
             if (
                 trigger == "scheduled"
                 and not config["start_time"] <= local_time <= config["end_time"]
             ):
                 reason = "OUTSIDE_SCHEDULE_WINDOW"
-            for platform, requested in config["platforms"].items():
+            for platform, requested in requests:
                 record, path, stop = record_attempt(
                     config["output"],
                     platform,
@@ -387,6 +473,7 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
                     skip=reason,
                     run_id=run_id,
                     trigger=trigger,
+                    jincheng_round_date=local_started.date(),
                 )
                 published.append((record, path))
                 if stop:
@@ -397,7 +484,7 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
     except ReadFailure as exc:
         if exc.code != "RECORDER_BUSY":
             raise
-        for platform, requested in config["platforms"].items():
+        for platform, requested in requests:
             record, path, _ = record_attempt(
                 config["output"],
                 platform,
@@ -407,6 +494,7 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
                 skip=exc.code,
                 run_id=run_id,
                 trigger=trigger,
+                jincheng_round_date=local_started.date(),
             )
             published.append((record, path))
         export, state, corrupt = export_csv(
@@ -476,7 +564,7 @@ def task_template(config_path, config, user, target):
         "AllowStartOnDemand": "true",
         "Enabled": "false",
         "WakeToRun": "false",
-        "ExecutionTimeLimit": f"PT{len(config['platforms']) * (config['timeout_seconds'] + 10) + 60}S",
+        "ExecutionTimeLimit": f"PT{sum(1 for _ in _capture_requests(config['platforms'])) * (config['timeout_seconds'] + 10) + 60}S",
     }.items():
         add(settings, tag, value)
     action = add(add(root, "Actions", Context="Operator"), "Exec")
@@ -499,9 +587,7 @@ def task_template(config_path, config, user, target):
     ET.indent(root)
     with Path(target).open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(
-            '<?xml version="1.0"?>\n'
-            + ET.tostring(root, encoding="unicode")
-            + "\n"
+            '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
         )
 
 
@@ -527,6 +613,7 @@ def main(argv=None):
         elif command == "summary":
             sub.add_argument("--since")
             sub.add_argument("--until")
+            sub.add_argument("--delivery-date", type=date.fromisoformat)
         else:
             sub.add_argument(
                 "--user",
@@ -557,6 +644,9 @@ def main(argv=None):
                     platform=selected,
                     since=args.since,
                     until=args.until,
+                    delivery_date=args.delivery_date.isoformat()
+                    if args.delivery_date
+                    else None,
                     max_age_minutes=config["interval_minutes"] * 2,
                 )
                 result = {"csv": str(path), "latest": state, "corrupt_records": corrupt}
