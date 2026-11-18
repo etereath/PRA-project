@@ -12,7 +12,7 @@ import sys
 import time
 from dataclasses import dataclass
 
-from app.adapters.uia_sales import RANGES, ReadFailure, _common
+from app.adapters.uia_sales import JINCHENG_EMPTY_LABELS, RANGES, ReadFailure, _common
 
 
 def require_interactive_desktop():
@@ -317,7 +317,7 @@ class ReadOnlyDesktop:
         total = [m.group(1) for m in total if m]
         grades = [i for i, t in enumerate(tokens) if re.fullmatch(r"[A-EＯO](?:\+)?级", t)]
         rows_self = bool(grades) and all(i >= 2 and tokens[i - 2] == "自" for i in grades)
-        empty_self = not grades and "暂无数据" in tokens and own == ["0"]
+        empty_self = not grades and own == ["0"] and any(t in JINCHENG_EMPTY_LABELS for t in tokens)
         if own == total and len(own) == 1 and (rows_self or empty_self):
             return
         raise ReadFailure("CHANNEL_SELECTION_UNCONFIRMED")

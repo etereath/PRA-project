@@ -15,12 +15,18 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from app.adapters.uia_sales import DEFAULT_RANGES, PLATFORMS, RANGES, ReadFailure
+from app.adapters.uia_sales import (
+    DEFAULT_RANGES,
+    JINCHENG_DELIVERY_RANGES,
+    PLATFORMS,
+    RANGES,
+    ReadFailure,
+    confirm_jincheng_delivery_date,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TZ = ZoneInfo("Asia/Shanghai")
 JINCHENG_DUAL_RANGE = "both"
-JINCHENG_DELIVERY_RANGES = ("今日送货", "明日送货")
 
 
 def now():
@@ -142,6 +148,7 @@ def record_attempt(
     run_id=None,
     trigger="manual",
     jincheng_round_date=None,
+    expected_delivery_date=None,
 ):
     started = now()
     local = datetime.fromisoformat(started).astimezone(TZ)
@@ -156,31 +163,34 @@ def record_attempt(
         "program_version": version(),
         "trigger": trigger,
     }
-    target_delivery = None
-    if platform == "jincheng" and requested in JINCHENG_DELIVERY_RANGES:
-        base = jincheng_round_date or local.date()
-        target_delivery = base + timedelta(
-            days=JINCHENG_DELIVERY_RANGES.index(requested)
-        )
-        record["requested_delivery_date"] = target_delivery.isoformat()
+    relative_jincheng = platform == "jincheng" and requested in JINCHENG_DELIVERY_RANGES
+    base = jincheng_round_date or local.date()
+    if relative_jincheng and expected_delivery_date:
+        record["requested_delivery_date"] = expected_delivery_date
     stop_round = False
     finished = None
     try:
         if skip:
             record.update(status="SKIPPED", reason=skip)
-        elif target_delivery and local.date() != base:
+        elif relative_jincheng and local.date() != base:
             record.update(status="SKIPPED", reason="ROUND_DELIVERY_DATE_CHANGED")
         else:
             capture = collector(platform, requested, seconds)
             finished = now()
-            if target_delivery and capture["status"] in {"SUCCESS", "PARTIAL"}:
+            if relative_jincheng and capture["status"] in {"SUCCESS", "PARTIAL"}:
                 if datetime.fromisoformat(finished).astimezone(TZ).date() != base:
                     raise ReadFailure("DELIVERY_DATE_CHANGED_DURING_SCAN")
-                if (
-                    capture.get("range_confirmed") is not True
-                    or capture.get("range_text") != target_delivery.isoformat()
-                ):
+                if capture.get("range_confirmed") is not True:
                     raise ReadFailure("REQUESTED_RANGE_MISMATCH")
+                selected = confirm_jincheng_delivery_date(
+                    requested,
+                    capture.get("range_text"),
+                    capture.get("adjacent_delivery_date"),
+                    base,
+                )
+                if expected_delivery_date and selected != expected_delivery_date:
+                    raise ReadFailure("JINCHENG_TAB_PAIR_CHANGED_DURING_ROUND")
+                record["requested_delivery_date"] = selected
             record.update(capture)
     except ReadFailure as exc:
         record.update(status="FAILED", reason=exc.code)
@@ -455,6 +465,7 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
     reason = None
     requests = tuple(_capture_requests(config["platforms"]))
     local_started = datetime.fromisoformat(now()).astimezone(TZ)
+    expected_jincheng_tomorrow = None
     try:
         with mutex:
             local_time = local_started.strftime("%H:%M")
@@ -474,8 +485,15 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
                     run_id=run_id,
                     trigger=trigger,
                     jincheng_round_date=local_started.date(),
+                    expected_delivery_date=(
+                        expected_jincheng_tomorrow
+                        if platform == "jincheng" and requested == "明日送货"
+                        else None
+                    ),
                 )
                 published.append((record, path))
+                if platform == "jincheng" and requested == "今日送货":
+                    expected_jincheng_tomorrow = record.get("adjacent_delivery_date")
                 if stop:
                     reason = "ROUND_STOPPED_" + record["reason"]
             export, state, corrupt = export_csv(

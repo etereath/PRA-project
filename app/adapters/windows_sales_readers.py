@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
-from app.adapters.uia_sales import PARSERS, RANGES, ReadFailure
+from app.adapters.uia_sales import (
+    JINCHENG_DELIVERY_RANGES,
+    PARSERS,
+    RANGES,
+    ReadFailure,
+    confirm_jincheng_delivery_date,
+)
 
 
 class SalesReader:
@@ -40,7 +48,8 @@ class SalesReader:
                 # a real endpoint AND the bound scope; Jincheng additionally has
                 # a displayed zero total. Otherwise retain an unqualified empty.
                 if repeats >= (8 if page.empty and not page.endpoint else 2):
-                    if page.empty and page.range_confirmed and page.header_quantity in {None, "0"} and not page.rows:
+                    empty_totals = {"0"} if self.platform == "jincheng" else {None, "0"}
+                    if page.empty and page.range_confirmed and page.header_quantity in empty_totals and not page.rows:
                         page.endpoint = page.endpoint or "STABLE_EXPLICIT_EMPTY"
                     return page
             except ReadFailure as exc:
@@ -55,6 +64,9 @@ class SalesReader:
         raise last_error
 
     def _open(self, requested):
+        companion_date = ""
+        relative_jincheng = self.platform == "jincheng" and requested in JINCHENG_DELIVERY_RANGES
+        local_day = datetime.now(ZoneInfo("Asia/Shanghai")).date() if relative_jincheng else None
         self.port.activate_once()
         tokens = []
         for _ in range(40):
@@ -93,6 +105,13 @@ class SalesReader:
             self.port.scroll_sales(upward=True)
         if self.platform == "jincheng":
             self._click("自营")
+        if relative_jincheng:
+            other = next(label for label in JINCHENG_DELIVERY_RANGES if label != requested)
+            self._click(other)
+            companion = self._stable()
+            if not companion.range_confirmed:
+                raise ReadFailure("RANGE_UNCONFIRMED")
+            companion_date = companion.range_text
         if requested != "displayed":
             tokens = self.port.observe()
             if self.platform == "xunmeng":
@@ -113,26 +132,17 @@ class SalesReader:
         ):
             raise ReadFailure("REQUESTED_RANGE_MISMATCH")
         if self.platform == "jincheng":
-            # Clicking a channel is not proof it selected. Require SelectionItem
-            # evidence in the port; absent SDK state remains a failed source.
             self.port.require_selected_channel("自营")
-            if requested != "displayed":
-                from datetime import datetime, timedelta
-                from zoneinfo import ZoneInfo
-
-                target = datetime.now(ZoneInfo("Asia/Shanghai")).date() + timedelta(
-                    days=int(requested == "明日送货")
-                )
-                if page.range_text != target.isoformat():
-                    raise ReadFailure("REQUESTED_RANGE_MISMATCH")
+            if relative_jincheng:
+                confirm_jincheng_delivery_date(requested, page.range_text, companion_date, local_day)
         if not page.range_confirmed:
             raise ReadFailure("RANGE_UNCONFIRMED")
-        return page
+        return page, companion_date
 
     def read(self, requested):
         if requested not in RANGES[self.platform]:
             raise ReadFailure("RANGE_UNSUPPORTED")
-        first = self._open(requested)
+        first, companion_date = self._open(requested)
         views, page, limitations = [], first, list(first.limitations)
         endpoint = ""
         for _ in range(self.max_views):
@@ -163,7 +173,7 @@ class SalesReader:
             first.empty
             and first.range_confirmed
             and bool(first.endpoint)
-            and first.header_quantity in {None, "0"}
+            and first.header_quantity in ({"0"} if self.platform == "jincheng" else {None, "0"})
             and not first.rows
         )
         if first.empty and not zero_proven:
@@ -220,6 +230,7 @@ class SalesReader:
             "range_text": first.range_text,
             "channel": first.channel,
             "range_confirmed": first.range_confirmed,
+            **({"adjacent_delivery_date": companion_date} if companion_date else {}),
             "status": "PARTIAL" if partial else "SUCCESS",
             "endpoint": endpoint,
             "viewports": views,

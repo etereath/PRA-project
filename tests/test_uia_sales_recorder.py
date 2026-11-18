@@ -99,10 +99,16 @@ def test_jincheng_dual_range_keeps_delivery_day_history_and_status_separate(
             raise ReadFailure("PERMISSION_DENIED")
         next_day = requested == "明日送货"
         day = "2026-11-20" if next_day or len(calls) >= 3 else "2026-11-19"
+        companion = (
+            "2026-11-19"
+            if next_day
+            else ("2026-11-20" if len(calls) == 1 else "2026-11-21")
+        )
         return {
             "status": "PARTIAL",
             "range_confirmed": True,
             "range_text": day,
+            "adjacent_delivery_date": companion,
             "channel": "自营",
             "viewports": [{"rows": [], "header_quantity": "7" if next_day else "9"}],
         }
@@ -168,11 +174,11 @@ def test_jincheng_dual_range_does_not_rebase_second_read_at_midnight(
         "FAILED",
         "DELIVERY_DATE_CHANGED_DURING_SCAN",
     )
-    assert (second["status"], second["reason"], second["requested_delivery_date"]) == (
+    assert (second["status"], second["reason"]) == (
         "SKIPPED",
         "ROUND_DELIVERY_DATE_CHANGED",
-        "2026-11-20",
     )
+    assert "requested_delivery_date" not in second
     assert "viewports" not in first and "viewports" not in second
 
 
@@ -186,13 +192,14 @@ def test_jincheng_rejects_old_delivery_date_left_in_the_ui(tmp_path, monkeypatch
             "status": "PARTIAL",
             "range_confirmed": True,
             "range_text": "2026-11-19",
+            "adjacent_delivery_date": "2026-11-19",
             "viewports": [{"rows": [], "header_quantity": "15"}],
         },
         mutex=nullcontext(),
     )
     row = json.loads(Path(result["records"][0]).read_text(encoding="utf-8"))
     assert row["reason"] == "REQUESTED_RANGE_MISMATCH"
-    assert row["requested_delivery_date"] == "2026-11-20" and "viewports" not in row
+    assert "requested_delivery_date" not in row and "viewports" not in row
 
 
 def test_global_desktop_failure_skips_remaining_platforms(tmp_path):

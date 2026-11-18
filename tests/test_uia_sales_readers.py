@@ -212,6 +212,44 @@ def test_observed_jincheng_count_suffix_and_star_quantity_layout():
         port.require_selected_channel("自营")
 
 
+def test_jincheng_relative_tabs_can_lag_calendar_after_midnight(monkeypatch):
+    from datetime import datetime
+    from app.adapters import windows_sales_readers
+
+    monkeypatch.setattr(
+        windows_sales_readers, "datetime",
+        SimpleNamespace(now=lambda tz: datetime(2026, 11, 19, 1, 32, tzinfo=tz)),
+    )
+    today, tomorrow = (
+        [
+            "销售统计", "2026-11-18", "今日送货(0)", "明日送货(3)",
+            "自营(0)", "总扎数：0", "暂无数据...",
+        ],
+        [
+            "销售统计", "2026-11-19", "今日送货(0)", "明日送货(3)",
+            "自营(3)", "总扎数：3", "自", "合成甲", "B级", "*3", "详情",
+        ],
+    )
+
+    class TabPort(Port):
+        def click_navigation(self, name, *, allowed):
+            super().click_navigation(name, allowed=allowed)
+            if name in {"今日送货", "明日送货"}:
+                self.index = int(name == "明日送货")
+
+        def scroll_sales(self, *, upward=False):
+            pass
+
+    reader = SalesReader("jincheng", TabPort([today, tomorrow]), sleeper=lambda _: None)
+    current = reader.read("今日送货")
+    upcoming = reader.read("明日送货")
+    assert current["range_text"] == "2026-11-18"
+    assert current["endpoint"] == "STABLE_EXPLICIT_EMPTY"
+    assert current["viewports"][0]["header_quantity"] == "0"
+    assert upcoming["range_text"] == "2026-11-19"
+    assert upcoming["adjacent_delivery_date"] == "2026-11-18"
+
+
 def test_footer_outside_document_is_freshly_located_and_clicked():
     clicks = []
     control = SimpleNamespace(Click=lambda **kw: clicks.append(True))

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 PLATFORMS = {"mayi": "蚂蚁花团供应商", "xunmeng": "寻梦", "jincheng": "锦成"}
@@ -23,6 +24,8 @@ RANGES = {
     "jincheng": ("今日送货", "明日送货", "displayed"),
 }
 DEFAULT_RANGES = {"mayi": "displayed", "xunmeng": "今日", "jincheng": "今日送货"}
+JINCHENG_DELIVERY_RANGES = ("今日送货", "明日送货")
+JINCHENG_EMPTY_LABELS = frozenset({"暂无数据", "暂无数据..."})
 
 
 class ReadFailure(ValueError):
@@ -32,6 +35,25 @@ class ReadFailure(ValueError):
         self.code = code
         self.stop_round = stop_round
         super().__init__(code)
+
+
+def confirm_jincheng_delivery_date(requested, selected, companion, local_day):
+    """Relative tabs identify adjacent page dates, which can lag the calendar."""
+    try:
+        selected_date = date.fromisoformat(selected)
+        companion_date = date.fromisoformat(companion)
+    except (ValueError, TypeError):
+        raise ReadFailure("REQUESTED_RANGE_MISMATCH") from None
+    if (selected_date.isoformat(), companion_date.isoformat()) != (selected, companion):
+        raise ReadFailure("REQUESTED_RANGE_MISMATCH")
+    today, tomorrow = (
+        (selected_date, companion_date)
+        if requested == "今日送货"
+        else (companion_date, selected_date)
+    )
+    if today not in {local_day - timedelta(days=1), local_day} or tomorrow != today + timedelta(days=1):
+        raise ReadFailure("REQUESTED_RANGE_MISMATCH")
+    return selected
 
 
 @dataclass(frozen=True)
@@ -179,7 +201,7 @@ def parse_jincheng(tokens: list[str]) -> SalesPage:
             page.header_quantity, page.header_unit = match[1], "扎"
     page.rows = _stat_rows(tokens)
     page.endpoint = next((x for x in tokens if x in {"已经到底了～", "没有更多了"}), "")
-    page.empty = "暂无数据" in tokens
+    page.empty = any(token in JINCHENG_EMPTY_LABELS for token in tokens)
     page.limitations = [
         "日期为送货日；不是下单自然日",
         "未采集单品成交详情或证明全渠道订单完整性",
