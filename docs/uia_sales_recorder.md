@@ -2,6 +2,25 @@
 
 本功能是本地销售页面采样，不接 PRA Runtime、正式 Observation/Importer、库存或结算。JSON 为唯一记录；CSV 可以重建。2026-10-07 已在授权窗口分别取得三个平台的独立 CLI 记录；整轮与定时证据见文末，不能把模拟测试或模板生成当作现场验收。
 
+## 锦成三种扫描的本地实机入口
+
+`scan-jincheng` 使用已打开、已登录的锦成窗口。每个子进程持有现有导航互斥，从已确认的工作台出发，读完后回到工作台并回读；无法安全返回时记录失败。用 `workbench_elapsed_seconds` 读取工作台往返用时，`section_seconds` 查看各段耗时。
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+.venv/Scripts/python.exe scripts/run_uia_sales_recorder.py scan-jincheng light --delivery-range 今日送货
+.venv/Scripts/python.exe scripts/run_uia_sales_recorder.py scan-jincheng full
+.venv/Scripts/python.exe scripts/run_uia_sales_recorder.py scan-jincheng closing --delivery-date 2026-11-18
+```
+
+- Light 先读自营销量，再读商品「全部」并筛出仍上架的卡片。按带规格和单位的商品身份关联，歧义保留原因。销量非空时，原生滚动位置到 100%、两次累计读数稳定且合计一致可以取得本地列表终点证据。
+- Full 从「全部」读取卡片和可见尾标，按实际卡片计数。分别保留在售、已下架和待激活，售罄可与上架并存。
+- Closing 显式选择送货日期，复核空态，或遍历商品组、读取并核对逐笔明细。冻结的交易日、各渠道覆盖和完整性按正式日结合约独立验收。缺证据的非空读取返回 `PARTIAL`。
+
+默认只在终端输出摘要。可指定 `--out` 将完整脱敏结果写入本地 JSON，目标文件必须尚不存在。退出码 0 代表本地 UI 样本成功，1 代表部分或失败。脚本不会启动定时任务或写业务 Runtime。
+
+2026-11-19 锦成 4.5.0 实机，脚本在以下各轮验明工作台起止。Light「今日送货」39.724 秒，绑定 11 月 19 日，读到 6 个可关联销量组、21 张卡并输出 7 张在售卡。Light「明日送货」36.214 秒，另行绑定 11 月 20 日，销量明确空态，仍扫描商品。Full 25.979 秒，21 张卡实读通过。Closing 历史空态修复选日首击失败后复测为 8.985 秒。10 月 4 日非空历史 Closing 36.349 秒，遍历 6 组、24 张卡片，6 组摘要均对账且上层统计列表已到原生终点。6 个明细均无明确尾标或可证实的原生滚动终点，保留为 `PARTIAL`。这些时间由项目脚本计量。
+
 ## 入口、配置与输出
 
 使用 Windows 交互桌面中的已登录窗口。Python 3.11+，可选依赖 `uiautomation==2.0.29` 与项目的 `tzdata`。在项目独立虚拟环境安装 `.[windows-uia]`，或安装相同 SDK/tzdata；主服务不必启动。
@@ -29,7 +48,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 | `platforms` | 顺序执行的启用平台字典：`mayi`、`xunmeng`、`jincheng`；删除键即可停用该平台 |
 | 蚂蚁范围 | `displayed`：订单管理实际所选日期，不自动改成今日，不推断 trade_date |
 | 寻梦范围 | `今日`、`昨日`、`近7天`、`近30天`、`近3个月` 或 `displayed` |
-| 锦成范围 | `今日送货`、`明日送货`、`both` 或 `displayed`，渠道固定自营。设为 `"jincheng": "both"` 后，同轮顺序采今日与明日；历史日期由操作者预先选择后用 displayed |
+| 锦成范围 | `今日送货`、`明日送货` 或 `both`，渠道固定自营。`both` 顺序采两个实际送货日，每档各自确认工作台起止。旧 `displayed` 配置可用于查询归档，现行采集要求显式范围。历史诊断使用下方 `scan-jincheng closing --delivery-date`。 |
 | `output` | 独立本地输出目录；例配置为 `../data/uia_sales` |
 | `timeout_seconds` | 每平台 5～300 秒，包含子进程启动；默认90秒 |
 | `interval_minutes` | 1～1440 分钟，默认30；仅供模板/新鲜度判断，不自动安装任务 |

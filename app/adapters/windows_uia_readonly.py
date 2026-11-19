@@ -179,7 +179,7 @@ class ReadOnlyDesktop:
         raise ReadFailure("TREE_UNSTABLE")
 
     @staticmethod
-    def active(nodes):
+    def document(nodes):
         frames = [
             i
             for i, n in enumerate(nodes)
@@ -196,7 +196,12 @@ class ReadOnlyDesktop:
             ),
             len(nodes),
         )
-        return [n for n in nodes[start + 1 : end] if n.visible]
+        return nodes[start], nodes[start + 1 : end]
+
+    @staticmethod
+    def active(nodes):
+        _, document = ReadOnlyDesktop.document(nodes)
+        return [node for node in document if node.visible]
 
     def observe(self):
         nodes = self.nodes()
@@ -246,15 +251,22 @@ class ReadOnlyDesktop:
             raise ReadFailure("NAVIGATION_NOT_ALLOWED")
         nodes = self.nodes()
         active = self.active(nodes)
-        if name in {"首页", "工作台", "订单管理"} or (name == "销售统计" and self.window_name == "锦成入驻商家"):
+        jincheng_footer = self.window_name == "锦成入驻商家" and name in {
+            "商品管理",
+            "销售统计",
+        }
+        if name in {"首页", "工作台", "订单管理"} or jincheng_footer:
             # Observed miniapp footer is a sibling of Page-Frame, not its child.
             # Match fresh visible footer geometry, as in the F2 port.
             left, top, right, bottom = nodes[0].rect
             active = [n for n in nodes if n.visible and n.center[1] > top + 0.85 * (bottom - top)]
+        counted = {"自营", "今日送货", "明日送货"}
+        if self.window_name == "锦成入驻商家":
+            counted.add("全部")
         candidates = [
             n
             for n in active
-            if (n.name == name or (name in {"自营", "今日送货", "明日送货"} and re.fullmatch(re.escape(name) + r"\([0-9]+\)", n.name))) and n.kind in {"TextControl", "ButtonControl"}
+            if (n.name == name or (name in counted and re.fullmatch(re.escape(name) + r"\([0-9]+\)", n.name))) and n.kind in {"TextControl", "ButtonControl"}
         ]
         if not candidates and name in RANGES["xunmeng"][:-1]:
             for n in active:
@@ -266,10 +278,23 @@ class ReadOnlyDesktop:
                         continue
         if len(candidates) != 1:
             raise ReadFailure("NAVIGATION_TARGET_AMBIGUOUS")
+        self.click_read_only(candidates[0])
+
+    def click_read_only(self, node):
         self.foreground()
-        candidates[0].control.Click(simulateMove=False, waitTime=0)
+        node.control.Click(simulateMove=False, waitTime=0)
         self.foreground()
         self.sleep(0.35)
+
+    def scroll_read_only(self, x, y, *, upward=False, notches=1):
+        self.foreground()
+        self.sdk.MoveTo(int(x), int(y), moveSpeed=0, waitTime=0)
+        self.foreground()
+        self.sdk.mouse_event(
+            self.sdk.MouseEventFlag.Wheel, 0, 0, (120 if upward else -120) * notches, 0
+        )
+        self.foreground()
+        self.sleep(0.3)
 
     def scroll_sales(self, *, upward=False):
         tokens = self.observe()
@@ -282,19 +307,9 @@ class ReadOnlyDesktop:
             if n.visible and n.kind == "DocumentControl" and n.name == "Page-Frame"
         ]
         left, top, right, bottom = frames[-1].rect
-        self.foreground()
-        self.sdk.MoveTo(
-            int((left + right) / 2),
-            int(top + (bottom - top) * 0.6),
-            moveSpeed=0,
-            waitTime=0,
+        self.scroll_read_only(
+            (left + right) / 2, top + (bottom - top) * 0.6, upward=upward
         )
-        self.foreground()
-        self.sdk.mouse_event(
-            self.sdk.MouseEventFlag.Wheel, 0, 0, 120 if upward else -120, 0
-        )
-        self.foreground()
-        self.sleep(0.3)
 
     def require_selected_channel(self, name):
         active = self.active(self.nodes())

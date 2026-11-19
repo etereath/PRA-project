@@ -54,6 +54,8 @@ def version():
                 "uia_sales.py",
                 "windows_uia_readonly.py",
                 "windows_sales_readers.py",
+                "jincheng_products.py",
+                "jincheng_windows_scans.py",
             )
         ),
     ]
@@ -609,6 +611,66 @@ def task_template(config_path, config, user, target):
         )
 
 
+def run_jincheng_workbench_round(args):
+    from app.uia_process import ROUND_MUTEX, Mutex, bounded_child
+
+    argument = args.delivery_date.isoformat() if args.delivery_date else args.delivery_range
+    if args.mode == "light" and not argument:
+        argument = "今日送货"
+    output = args.out.resolve() if args.out else None
+    if output:
+        if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / "data/uia_sales"):
+            raise ValueError("OUTPUT_LOCATION_UNSUPPORTED")
+        if output.exists():
+            raise ValueError("OUTPUT_ALREADY_EXISTS")
+    with Mutex(ROUND_MUTEX):
+        value = bounded_child(
+            [
+                sys.executable, "-m", "app.uia_sales_child", "jincheng-scan",
+                args.mode, argument or "", str(args.timeout - 10),
+            ],
+            seconds=args.timeout,
+            cwd=ROOT,
+        )
+    if value.get("status") not in {"SUCCESS", "PARTIAL", "FAILED"}:
+        raise ReadFailure(value.get("error", "CHILD_RESULT_INVALID"))
+    value["version"] = version()
+    if output:
+        publish_json(output, value)
+    sections = value.pop("sections")
+    if "sales" in sections:
+        sales = sections["sales"]
+        value["sales_status"] = sales["status"]
+        value["sales_delivery_date"] = sales["range_text"]
+        value["sales_endpoint"] = sales["endpoint"]
+        value["linked_sales_row_count"] = sum(
+            link["online_product_identity"] is not None
+            for link in sections.get("sales_product_links", ())
+        )
+    if "products" in sections:
+        products = sections["products"]
+        value["product_status"] = products["status"]
+        value["observed_card_count"] = products["observed_card_count"]
+        value["reported_product_count"] = len(products["rows"])
+        value["reported_listing_states"] = {
+            state: sum(row["listing_state"] == state for row in products["rows"])
+            for state in ("ONLINE", "OFFLINE", "PENDING_ACTIVATION")
+        }
+    if "orders" in sections:
+        orders = sections["orders"]
+        groups = orders["groups"]
+        value["order_delivery_date"] = orders["delivery_date"]
+        value["order_source_evidence"] = orders["source_evidence"]
+        value["order_group_list_endpoint"] = orders.get("group_list_endpoint", "")
+        value["order_group_count"] = len(groups)
+        value["order_card_count"] = sum(len(group["rows"]) for group in groups)
+        value["order_groups_with_tail"] = sum(group["tail_visible"] for group in groups)
+        value["order_groups_with_native_scroll_end"] = sum(group["native_scroll_end"] for group in groups)
+        value["order_groups_reconciled"] = sum(group["summary_reconciled"] for group in groups)
+        value["order_limitations"] = orders.get("limitations", [])
+    return value
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -619,6 +681,12 @@ def main(argv=None):
         description="Independent UIA sales snapshots (no PRA Runtime)"
     )
     subs = parser.add_subparsers(dest="command", required=True)
+    scan = subs.add_parser("scan-jincheng", help="one manually triggered read-only workbench round")
+    scan.add_argument("mode", choices=["light", "full", "closing"])
+    scan.add_argument("--delivery-range", choices=JINCHENG_DELIVERY_RANGES)
+    scan.add_argument("--delivery-date", type=date.fromisoformat)
+    scan.add_argument("--timeout", type=int, choices=range(25, 181), default=120, metavar="25–180")
+    scan.add_argument("--out", type=Path, help="optional local UTF-8 JSON capture")
     for command in ("run", "summary", "task-template"):
         sub = subs.add_parser(command)
         sub.add_argument("--config", required=True)
@@ -641,6 +709,14 @@ def main(argv=None):
             sub.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "scan-jincheng":
+            if (args.mode == "closing") != bool(args.delivery_date) or (
+                args.delivery_range and args.mode != "light"
+            ):
+                parser.error("closing requires --delivery-date; --delivery-range applies to light only")
+            result = run_jincheng_workbench_round(args)
+            print(json.dumps(result, ensure_ascii=True, indent=2))
+            return 0 if result["status"] == "SUCCESS" else 1
         config = load_config(args.config)
         if args.command == "task-template":
             task_template(args.config, config, args.user, args.out)

@@ -248,7 +248,14 @@ def read_sales(platform, requested, *, wait_open=False):
     from app.adapters.windows_uia_readonly import ReadOnlyDesktop
 
     with sdk.UIAutomationInitializerInThread():
-        port = ReadOnlyDesktop(sdk, WINDOWS[platform])
+        if platform == "jincheng":
+            if requested not in JINCHENG_DELIVERY_RANGES:
+                raise ReadFailure("JINCHENG_EXPLICIT_RANGE_REQUIRED")
+            from app.adapters.jincheng_windows_scans import JinchengDesktop
+
+            port = JinchengDesktop(sdk, seconds=60)
+        else:
+            port = ReadOnlyDesktop(sdk, WINDOWS[platform])
         if wait_open:
             for _ in range(40):
                 try:
@@ -258,4 +265,15 @@ def read_sales(platform, requested, *, wait_open=False):
                     if exc.code != "WINDOW_MISSING":
                         raise
                     time.sleep(0.25)
-        return SalesReader(platform, port).read(requested)
+        reader = SalesReader(platform, port)
+        if platform != "jincheng":
+            return reader.read(requested)
+        port.prepare_workbench()
+        try:
+            result = port.confirm_sales_end(reader.read(requested))
+        except Exception as exc:
+            if not getattr(exc, "stop_round", False):
+                port.restore_workbench()
+            raise
+        port.restore_workbench()
+        return {**result, "workbench_start": True, "workbench_end": True}
