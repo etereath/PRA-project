@@ -218,6 +218,18 @@ def collect_in_child(platform, requested, seconds):
     return value
 
 
+def collect_jincheng_scan(mode, argument, *, seconds=120):
+    with Mutex(ROUND_MUTEX):
+        return bounded_child(
+            [
+                sys.executable, "-m", "app.uia_sales_child", "jincheng-scan",
+                mode, argument, str(seconds - 10),
+            ],
+            seconds=seconds,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+
+
 def launch_shortcut(platform):
     """Only a known platform's user-created Desktop shortcut, no URI guessing."""
     if platform not in WINDOWS:

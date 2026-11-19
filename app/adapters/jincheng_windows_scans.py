@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -20,6 +20,7 @@ from app.adapters.uia_sales import (
     WINDOWS,
     ReadFailure,
     _common,
+    confirm_jincheng_delivery_date,
     parse_jincheng,
 )
 from app.adapters.windows_sales_readers import SalesReader
@@ -27,7 +28,8 @@ from app.adapters.windows_uia_readonly import ReadOnlyDesktop
 
 
 _HOME = frozenset({"今日需送货", "明日需备货"})
-_NAVIGATION = frozenset({"工作台", "商品管理", "销售统计", "全部"})
+_NAVIGATION = frozenset({"工作台", "商品管理", "销售统计", "全部", *JINCHENG_DELIVERY_RANGES})
+_ATTENDANCE_NOTICE = ("提示", "今日需找质检人员进行人工签到", "确定")
 _TAILS = frozenset({"已经到底了", "已经到底了~", "已经到底了～", "没有更多了"})
 _DATE = re.compile(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}")
 _GRADE = re.compile(r"【[A-Z](?:\+)?级】")
@@ -229,13 +231,41 @@ def _order_detail(tokens, group):
         and group.quantity is not None
         and totals["销量(扎)"] == Decimal(group.quantity)
     )
-    return rows, matching
+    return rows, matching, {
+        "card_count": int(totals[_ORDER_COUNT]),
+        "quantity": int(totals["销量(扎)"]),
+        "transaction_amount": str(totals["总金额(元)"]),
+    }
 
 
 class JinchengDesktop(ReadOnlyDesktop):
     def __init__(self, sdk, *, seconds, sleeper=time.sleep):
         super().__init__(sdk, WINDOWS["jincheng"], sleeper=sleeper)
         self.deadline = time.monotonic() + seconds
+
+    def nodes(self):
+        nodes = super().nodes()
+        if not self.activated:
+            return nodes
+        visible_text = [node for node in nodes if node.visible and node.kind == "TextControl"]
+        notices = [
+            (title, message, button)
+            for title, message, button in zip(visible_text, visible_text[1:], visible_text[2:])
+            if (title.name, message.name, button.name) == _ATTENDANCE_NOTICE
+            and title.depth == message.depth == button.depth
+            and title.center[1] < message.center[1] < button.center[1]
+        ]
+        if not notices:
+            return nodes
+        _, _, button = _unique(notices, "JINCHENG_NOTICE_AMBIGUOUS")
+        self.click_read_only(button)
+        fresh = super().nodes()
+        if any(
+            node.visible and node.kind == "TextControl" and node.name == "提示"
+            for node in fresh
+        ):
+            raise ReadFailure("JINCHENG_NOTICE_STILL_VISIBLE")
+        return fresh
 
     def activate_once(self):
         if self.activated:
@@ -481,7 +511,6 @@ class JinchengDesktop(ReadOnlyDesktop):
         raise ReadFailure("JINCHENG_PICKER_TARGET_UNREACHABLE")
 
     def open_order_date(self, requested):
-        self._navigate("销售统计")
         frame, _, _ = self.wait_read(self._sales_page)
         left, top, right, bottom = frame.rect
         self.scroll_read_only(
@@ -543,6 +572,48 @@ class JinchengDesktop(ReadOnlyDesktop):
             raise ReadFailure("JINCHENG_ALL_CHANNEL_SCOPE_UNCONFIRMED")
         return frame, document, page
 
+    def _active_delivery_date(self):
+        local_day = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        frame, _, _ = self.wait_read(self._sales_page)
+        scroll_position = _scroll_percent(frame)
+        if scroll_position is not None and scroll_position > 0:
+            self.scroll_read_only(*frame.center, upward=True, notches=24)
+
+            def at_top():
+                current_frame, _, _ = self._sales_page()
+                if _scroll_percent(current_frame) not in {None, 0.0}:
+                    raise ReadFailure("JINCHENG_SCOPE_LOADING")
+
+            try:
+                self.wait_read(at_top)
+            except ReadFailure as exc:
+                if exc.code == "JINCHENG_SCOPE_LOADING":
+                    raise ReadFailure("JINCHENG_ACTIVE_DELIVERY_TABS_OBSCURED") from exc
+                raise
+
+        def read_date(allowed):
+            _, _, page = self._sales_page()
+            if page.range_text not in allowed:
+                raise ReadFailure("JINCHENG_SCOPE_LOADING")
+            return page.range_text
+
+        self._navigate("明日送货")
+        try:
+            self.sleep(.35)
+            tomorrow = self.wait_read(
+                lambda: read_date({local_day.isoformat(), (local_day + timedelta(days=1)).isoformat()})
+            )
+            self._navigate("今日送货")
+            today = self.wait_read(
+                lambda: read_date({(date.fromisoformat(tomorrow) - timedelta(days=1)).isoformat()})
+            )
+        except ReadFailure as exc:
+            if exc.code == "JINCHENG_SCOPE_LOADING":
+                raise ReadFailure("JINCHENG_ACTIVE_DELIVERY_PAIR_UNCONFIRMED") from exc
+            raise
+        confirm_jincheng_delivery_date("今日送货", today, tomorrow, local_day)
+        return date.fromisoformat(today)
+
     def _detail_snapshot(self, group):
         nodes = self.nodes()
         frame, document = self.document(nodes)
@@ -550,12 +621,12 @@ class JinchengDesktop(ReadOnlyDesktop):
         if not any(node.visible and node.name == heading for node in nodes):
             raise ReadFailure("JINCHENG_SCOPE_LOADING")
         _common(_texts(node for node in nodes if node.visible))
-        rows, matching = _order_detail(_texts(_laid_out(document)), group)
+        rows, matching, summary = _order_detail(_texts(_laid_out(document)), group)
         tail = any(
             node.visible and node.name in _TAILS and node.center[1] < frame.rect[3]
             for node in document
         )
-        return frame, rows, matching, tail
+        return frame, rows, matching, tail, summary
 
     def _order_group_list_endpoint(self, requested, expected):
         previous = None
@@ -580,13 +651,24 @@ class JinchengDesktop(ReadOnlyDesktop):
         return ""
 
     def read_order_groups(self, requested):
+        self._navigate("销售统计")
+        self.wait_read(self._sales_page)
+        active_delivery_date = self._active_delivery_date()
         _, _, first = self.open_order_date(requested)
         if first.empty and first.header_quantity == "0" and not first.rows:
+            historical = (
+                active_delivery_date > requested
+                and self._active_delivery_date() == active_delivery_date
+            )
             return {
-                "status": "SUCCESS",
+                "status": "SUCCESS" if historical else "PARTIAL",
                 "source_evidence": "EXPLICIT_EMPTY",
                 "delivery_date": first.range_text,
                 "groups": [],
+                **({"reconciliation": {
+                    "active_delivery_date": active_delivery_date.isoformat(),
+                    "statistics_quantity": 0,
+                }} if historical else {}),
             }
         if not first.rows:
             raise ReadFailure("JINCHENG_ORDER_GROUPS_UNCONFIRMED")
@@ -622,18 +704,17 @@ class JinchengDesktop(ReadOnlyDesktop):
                 )
             else:
                 raise ReadFailure("JINCHENG_ORDER_GROUP_NOT_REACHABLE")
-            frame, rows, matching, tail = self.wait_read(
+            frame, rows, matching, tail, summary = self.wait_read(
                 lambda: self._detail_snapshot(group)
             )
             scroll_percent = _scroll_percent(frame)
+            stable = False
             for _ in range(30):
-                if tail and matching:
-                    break
                 self.scroll_read_only(*frame.center, notches=4)
-                next_frame, next_rows, next_matching, next_tail = self.wait_read(
+                next_frame, next_rows, next_matching, next_tail, next_summary = self.wait_read(
                     lambda: self._detail_snapshot(group)
                 )
-                if next_rows[: len(rows)] != rows:
+                if next_rows[: len(rows)] != rows or summary != next_summary:
                     raise ReadFailure("JINCHENG_ORDER_DETAIL_CHANGED")
                 unchanged = next_rows == rows
                 frame, rows, matching, tail = (
@@ -650,6 +731,7 @@ class JinchengDesktop(ReadOnlyDesktop):
                 )
                 scroll_percent = next_percent
                 if unchanged and (not moved or scroll_percent == 100.0):
+                    stable = True
                     break
             snapshots.append(
                 {
@@ -657,6 +739,7 @@ class JinchengDesktop(ReadOnlyDesktop):
                     "grade": group.grade,
                     "rows": rows,
                     "summary_reconciled": matching,
+                    "reconciled_summary": summary if matching and stable else None,
                     "tail_visible": tail,
                     "native_scroll_end": scroll_percent == 100.0,
                 }
@@ -666,14 +749,24 @@ class JinchengDesktop(ReadOnlyDesktop):
         group_endpoint = (
             self._order_group_list_endpoint(requested, first) if groups_reconciled else ""
         )
-        # Qualified platform-wide history also needs a verified frozen window
-        # and trade-date mapping. This command preserves delivery-date evidence.
+        historical = (
+            active_delivery_date > requested
+            and self._active_delivery_date() == active_delivery_date
+        )
+        quantities_reconciled = all(group["reconciled_summary"] is not None for group in snapshots)
+        identities = {(group["product"], group["grade"]) for group in snapshots}
+        unique_groups = len(identities) == len(snapshots)
+        ready = historical and bool(group_endpoint) and quantities_reconciled and unique_groups
         return {
-            "status": "PARTIAL",
-            "source_evidence": "HISTORICAL_DATE_NOT_QUALIFIED_FOR_CLOSING",
+            "status": "SUCCESS" if ready else "PARTIAL",
+            "source_evidence": "JINCHENG_RECONCILED" if ready else "HISTORICAL_DATE_NOT_QUALIFIED_FOR_CLOSING",
             "delivery_date": first.range_text,
             "groups": snapshots,
             "group_list_endpoint": group_endpoint,
+            **({"reconciliation": {
+                "active_delivery_date": active_delivery_date.isoformat(),
+                "statistics_quantity": int(first.header_quantity),
+            }} if ready else {}),
             "limitations": [
                 reason
                 for confirmed, reason in (
@@ -683,13 +776,14 @@ class JinchengDesktop(ReadOnlyDesktop):
                     ),
                     (groups_reconciled, "JINCHENG_ORDER_GROUP_TOTALS_MISMATCH"),
                     (
-                        all(group["tail_visible"] for group in snapshots),
-                        "JINCHENG_ORDER_DETAIL_TAIL_UNCONFIRMED",
+                        historical,
+                        "JINCHENG_CLOSED_DELIVERY_SCOPE_UNCONFIRMED",
                     ),
                     (
-                        all(group["summary_reconciled"] for group in snapshots),
+                        quantities_reconciled,
                         "JINCHENG_ORDER_TOTALS_MISMATCH",
                     ),
+                    (unique_groups, "JINCHENG_ORDER_GROUP_IDENTITY_AMBIGUOUS"),
                 )
                 if not confirmed
             ],
@@ -704,9 +798,11 @@ def capture_jincheng_scan(port, mode, *, delivery_range=None, delivery_date=None
     error = None
     home_start = home_end = False
     workbench_started = None
+    scan_started_at = None
     try:
         port.prepare_workbench()
         home_start = True
+        scan_started_at = datetime.now(timezone.utc)
         workbench_started = start = time.perf_counter()
         if mode == "light":
             sales = SalesReader("jincheng", port).read(delivery_range)
@@ -775,6 +871,8 @@ def capture_jincheng_scan(port, mode, *, delivery_range=None, delivery_date=None
         "section_seconds": timings,
         "sections": sections,
         "qualification": "LOCAL_UI_EVIDENCE_ONLY",
+        **({"scan_started_at": scan_started_at.isoformat(),
+            "scan_completed_at": datetime.now(timezone.utc).isoformat()} if home_end else {}),
         **({"error": getattr(error, "code", str(error))} if error else {}),
     }
 

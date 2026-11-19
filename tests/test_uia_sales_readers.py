@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.adapters.jincheng_windows_scans import JinchengDesktop
 from app.adapters.uia_sales import (
     ReadFailure,
     parse_jincheng,
@@ -16,6 +17,25 @@ from app.adapters.uia_sales import (
 )
 from app.adapters.windows_sales_readers import SalesReader
 from app.adapters.windows_uia_readonly import Node, ReadOnlyDesktop
+
+
+@pytest.mark.parametrize("message, should_dismiss", [
+    ("今日需找质检人员进行人工签到", True),
+    ("确定提交订单吗", False),
+])
+def test_jincheng_only_dismisses_known_attendance_notice(monkeypatch, message, should_dismiss):
+    modal = [
+        Node(None, 11, label, "TextControl", (80, 100 + i * 40, 140, 120 + i * 40), True)
+        for i, label in enumerate(("提示", message, "确定"))
+    ]
+    snapshots = iter([modal, []])
+    monkeypatch.setattr(ReadOnlyDesktop, "nodes", lambda _: next(snapshots))
+    port = JinchengDesktop(None, seconds=5)
+    port.activated = True
+    clicks = []
+    monkeypatch.setattr(port, "click_read_only", lambda button: clicks.append(button.name))
+    assert port.nodes() == ([] if should_dismiss else modal)
+    assert clicks == (["确定"] if should_dismiss else [])
 
 
 def mayi_tokens():

@@ -612,7 +612,7 @@ def task_template(config_path, config, user, target):
 
 
 def run_jincheng_workbench_round(args):
-    from app.uia_process import ROUND_MUTEX, Mutex, bounded_child
+    from app.uia_process import collect_jincheng_scan
 
     argument = args.delivery_date.isoformat() if args.delivery_date else args.delivery_range
     if args.mode == "light" and not argument:
@@ -623,15 +623,7 @@ def run_jincheng_workbench_round(args):
             raise ValueError("OUTPUT_LOCATION_UNSUPPORTED")
         if output.exists():
             raise ValueError("OUTPUT_ALREADY_EXISTS")
-    with Mutex(ROUND_MUTEX):
-        value = bounded_child(
-            [
-                sys.executable, "-m", "app.uia_sales_child", "jincheng-scan",
-                args.mode, argument or "", str(args.timeout - 10),
-            ],
-            seconds=args.timeout,
-            cwd=ROOT,
-        )
+    value = collect_jincheng_scan(args.mode, argument or "", seconds=args.timeout)
     if value.get("status") not in {"SUCCESS", "PARTIAL", "FAILED"}:
         raise ReadFailure(value.get("error", "CHILD_RESULT_INVALID"))
     value["version"] = version()
@@ -661,6 +653,7 @@ def run_jincheng_workbench_round(args):
         groups = orders["groups"]
         value["order_delivery_date"] = orders["delivery_date"]
         value["order_source_evidence"] = orders["source_evidence"]
+        value["order_reconciliation"] = orders.get("reconciliation")
         value["order_group_list_endpoint"] = orders.get("group_list_endpoint", "")
         value["order_group_count"] = len(groups)
         value["order_card_count"] = sum(len(group["rows"]) for group in groups)
