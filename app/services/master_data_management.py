@@ -858,6 +858,14 @@ class MasterDataManagementService:
                 raise RuntimeMasterDataError(
                     "Platform side effect is not bound to current Runtime mapping authority."
                 )
+            from app.services.operational_time import F3_TIME_POLICY_VERSION
+            if connection.execute(
+                "SELECT 1 FROM operational_time_policies WHERE policy_version=?",
+                (F3_TIME_POLICY_VERSION,),
+            ).fetchone():
+                # The installed operating policy already closes workbook rollback.
+                connection.rollback()
+                return self._receipt("VALIDATED", "AUTHORITY", payload["operation_id"], 1)
             _insert_event(
                 connection,
                 event_type="PLATFORM_SIDE_EFFECT",
