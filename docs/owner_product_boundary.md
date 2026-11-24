@@ -206,9 +206,9 @@ PR #54 继续完成 Qualified Observation，但按本边界收缩。
 
 ### 13.7-S3 — Migration / Engineering Retirement
 
-后置，不阻塞经营功能：
+F1/F2 可以先接通经营功能。13.7 收尾须完成被替代职责的退役，保留仍有实际消费者的历史查询与恢复能力。
 
-- Product/Mapping 实际 cutover 稳定后，为 workbook rollback/recutover 和 migration-only `PLATFORM_SIDE_EFFECT` 钩子定义退役点；
+- F3 启用后从 Runtime 读取商品和映射，旧工作簿仅供迁移与切换前恢复。正式运行沿账本和当前主数据修正，执行校验保留商品映射核对，迁移期回退凭据停止新增。
 - 现有 `account_id` 在生产业务不再依赖后，再决定是否值得物理删列；
 - 删除同一环境中完整 pytest 后重复运行的测试子集；
 - Current Status 只在阶段、范围、blocker 或验收结论发生实质变化时更新，GitHub Head/CI 作为即时版本真值；
