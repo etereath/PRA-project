@@ -176,6 +176,74 @@ def test_closing_retains_zero_refunds_in_hashed_source_and_rejects_tampering(cyc
         closing_service.qualified_batch(batch_id, target=DAY)
 
 
+def test_activated_closing_posts_once_and_corrects_the_same_sku_baseline(tmp_path, monkeypatch):
+    from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM, MayiHuatuanOrderPageCapture, MayiHuatuanOrderPageRow
+    from app.repositories.automation_repository import AutomationRepository
+    from app.repositories.inventory_repository import InventoryRepository
+    from app.repositories.master_data_repository import RuntimeMasterDataRepository
+    from app.services.automation import AutomationService, FULL_MARKET_SCAN, ORDER_SCAN, ensure_default_automation_jobs
+    from app.services.authoritative_inventory import InventoryApplicationService, sqlite_logical_snapshot_sha256
+    from scripts.activate_f3_operating_cycle import activate
+    from tests import test_runtime_master_data as md
+    from tests.inventory_cutover_support import insert_cutover_order_snapshot
+
+    runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
+    runtime.init_schema()
+    repo = AutomationRepository(runtime)
+    now = NINETEEN - timedelta(days=1, hours=3)
+    ensure_default_automation_jobs(repo, platform_name=MAYI_HUATUAN_PLATFORM, now=now)
+    monkeypatch.setattr(md, "PLATFORM", MAYI_HUATUAN_PLATFORM)
+    products, mappings = md._sources(tmp_path)
+    master_service, _, imported = md._import_candidate(runtime, products, mappings)
+    md._activate_candidate(master_service, imported, products, mappings)
+    catalog = RuntimeMasterDataRepository(runtime)
+    product, = catalog.list_products()
+    batch = insert_cutover_order_snapshot(runtime, batch_id="f3-inventory-start",
+        platform_name=MAYI_HUATUAN_PLATFORM, platform_trade_date=DAY - timedelta(days=1),
+        observed_at=now - timedelta(minutes=1))
+    InventoryApplicationService(runtime, clock=lambda: now).bootstrap(
+        [replace(product, current_stock=15)], snapshot_sha256="sha256:" + "a" * 64,
+        runtime_snapshot_sha256=sqlite_logical_snapshot_sha256(runtime), cutover_order_observation_batch_id=batch,
+        actor="owner", idempotency_key="stock-bootstrap", freeze_validator=lambda: True)
+    assert activate(runtime, now=now, actor="owner")["first_stock_trade_date"] == DAY.isoformat()
+    assert activate(runtime, now=now, actor="owner")["status"] == "ALREADY_ACTIVE"
+    now = NINETEEN
+    quantity = 5
+
+    class Reader:
+        def read_orders_read_only(self, request):
+            row = MayiHuatuanOrderPageRow(f"{DAY} 17:00:00", product.product_name, product.grade,
+                                           quantity, 20 if quantity else 0, now, 1)
+            return MayiHuatuanOrderPageCapture(DAY, now, now, True, True, True, False, 1,
+                rows=(row,) if quantity else (), zero_refund_rows=() if quantity else (row,))
+
+    def process():
+        # Reopen the database and reconstruct the owner on every invocation.
+        reopened = SQLiteRuntimeRepository(runtime.db_path)
+        closing_service = DailyClosingService(reopened)
+        dispatch, read = closing_service.handlers(reader=Reader(), mappings_provider=catalog.compiled_mappings,
+                                                  clock=lambda: now)
+        AutomationService(AutomationRepository(reopened), clock=lambda: now,
+            handlers={FULL_MARKET_SCAN: dispatch, ORDER_SCAN: read},
+            allowed_job_ids={CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID}).run_cycle()
+        return InventoryRepository(reopened).get_balance(product.internal_sku).current_qty
+
+    service = DailyClosingService(runtime)
+    service.tick(now=now, notification_channel="fake")
+    assert process() == 10
+    assert process() == 10
+    for quantity, expected in [(3, 12), (0, 15), (16, 15)]:
+        now += timedelta(minutes=1)
+        service.request_maintenance(Principal("owner", frozenset({"SYSTEM_ADMIN"})),
+            authorization=PrincipalCapabilityBackend(), target=DAY, reason="核对订单",
+            idempotency_key=f"adjust-{quantity}", expected_source=service.history(DAY)[0]["observation_batch_id"], now=now)
+        assert process() == expected
+    assert len(service.history(DAY)) == 3
+    with closing(runtime.connect_read()) as c:
+        assert [r[0] for r in c.execute("SELECT inventory_delta FROM inventory_transactions "
+            "WHERE source_type='DAILY_CLOSING_ORDERS' ORDER BY rowid")] == [-5, 2, 3]
+
+
 def test_cross_day_closing_locks_once_without_changing_current_sales_or_inventory(cycle):
     runtime, _, service, closing_service, reader, state, run = cycle
     before = _inventory(runtime)

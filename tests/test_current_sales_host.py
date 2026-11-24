@@ -692,7 +692,7 @@ def test_windows_uia_cli_selects_fixed_factory_and_keeps_read_only_host(tmp_path
     monkeypatch.setattr(native, "build_windows_order_reader", lambda **kwargs: calls.append(kwargs) or reader)
     assert host.main(clock=lambda: NOW) == 0
     assert calls == [{"uri_file": None, "native": True, "credential_config": None,
-                      "max_seconds": 300}] and reader.calls == 1
+                      "max_seconds": 300, "absolute_deadline": None}] and reader.calls == 1
     from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
     runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
     assert CurrentSalesRecoveryService(runtime, expected_cadence=CADENCE).current(now=NOW).quantity == 5

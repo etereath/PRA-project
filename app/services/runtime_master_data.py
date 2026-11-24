@@ -138,15 +138,11 @@ class RuntimeMasterDataProvider:
             )
         if state.authority_mode != "DB_AUTHORITY":
             raise RuntimeMasterDataError("Unsupported master-data authority mode.")
-        if not selected_account:
-            raise RuntimeMasterDataError(
-                "configured target account_id is required after Product/Mapping cutover."
-            )
         with self.runtime.connect_read() as connection:
             connection.execute("BEGIN")
             current = self.repository.authority_state(connection=connection)
             mappings = self.repository.compiled_mappings(
-                account_id=selected_account, connection=connection
+                account_id=selected_account or None, connection=connection
             )
             digest = self.repository.mapping_snapshot_sha256(connection=connection)
             if (
@@ -300,10 +296,6 @@ class RuntimeMasterDataProvider:
             )
 
     def _runtime_snapshot(self, account_id: str) -> RuntimeMasterDataSnapshot:
-        if not account_id:
-            raise RuntimeMasterDataError(
-                "configured target account_id is required after Product/Mapping cutover."
-            )
         with self.runtime.connect_read() as connection:
             connection.execute("BEGIN")
             state = self.repository.authority_state(connection=connection)
@@ -314,7 +306,7 @@ class RuntimeMasterDataProvider:
                 connection=connection
             )
             mappings = self.repository.compiled_mappings(
-                account_id=account_id, connection=connection
+                account_id=account_id or None, connection=connection
             )
             mapping_digest = self.repository.mapping_snapshot_sha256(
                 connection=connection

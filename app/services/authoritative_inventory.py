@@ -11,13 +11,13 @@ from uuid import uuid4
 from app.enums import DataQualityLevel, FactSource
 from app.inventory_models import (
     InventoryBootstrapResult,
-    InventorySalesBatchResult,
     InventoryTransaction,
     InventoryWriteResult,
 )
 from app.models import Product
 from app.repositories.automation_repository import AutomationRepository
 from app.repositories.inventory_repository import InventoryRepository
+from app.repositories.master_data_repository import RuntimeMasterDataRepository
 from app.repositories.operational_summary_repository import OperationalSummaryRepository
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services.trade_day_settlement import TradeDaySettlementService
@@ -385,7 +385,6 @@ class InventoryApplicationService:
                             summary.scope_key
                         ],
                         updated_at=now,
-                        existing_version=None,
                     )
                     baseline_count += 1
                 if not freeze_validator():
@@ -654,221 +653,74 @@ class InventoryApplicationService:
 
 
 class InventorySalesApplicationService:
-    """Apply only current eligible SKU settlement facts as baseline differences."""
+    """Account for the detail rows of a frozen cross-day order batch."""
 
-    def __init__(
-        self,
-        runtime_repository: SQLiteRuntimeRepository,
-        *,
-        clock: Callable[[], datetime] | None = None,
-        alert_evaluator: Callable[[InventoryTransaction], object] | None = None,
-    ) -> None:
+    def __init__(self, runtime_repository: SQLiteRuntimeRepository) -> None:
         self.runtime_repository = runtime_repository
         self.inventory = InventoryRepository(runtime_repository)
-        self.summaries = OperationalSummaryRepository(runtime_repository)
-        self.settlement = TradeDaySettlementService(self.summaries)
-        self.clock = clock or utc_now
-        self.alert_evaluator = alert_evaluator
 
-    def apply_current_sku_summaries(
-        self,
-        *,
-        platform_name: str,
-        platform_trade_date: date,
-        actor: str = "settlement_inventory_pipeline",
-    ) -> InventorySalesBatchResult:
-        platform = _required_text(platform_name, "platform_name")
-        normalized_actor = _required_text(actor, "actor")
-        now = self.clock()
-        applied: list[str] = []
-        replayed = 0
-        skipped: list[str] = []
-        with closing(self.runtime_repository.connect_write()) as connection:
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-                state = self.inventory.get_authority_state(connection=connection)
-                if state.authority_mode != "DB_AUTHORITY":
-                    connection.rollback()
-                    return InventorySalesBatchResult(
-                        "SKIPPED_PRE_CUTOVER", 0, 0, 0, (), ("库存尚未切换",)
-                    )
-                sku_summaries = tuple(
-                    summary
-                    for summary in self.summaries.list_current_summaries(
-                        platform_name=platform,
-                        platform_trade_date=platform_trade_date,
-                        connection=connection,
-                    )
-                    if summary.scope_type == "SKU"
-                )
-                for summary in sku_summaries:
-                    selection = self.settlement.select_evidence(
-                        platform_name=platform,
-                        platform_trade_date=platform_trade_date,
-                        scope_type="SKU",
-                        scope_key=summary.scope_key,
-                        time_policy_version=summary.time_policy_version,
-                        connection=connection,
-                    ).selection
-                    if not _eligible_inventory_fact(summary, selection):
-                        skipped.append(
-                            f"{summary.scope_key}:结算事实不满足库存扣减资格"
-                        )
-                        continue
-                    baseline = self.inventory.get_sales_baseline(
-                        platform_name=platform,
-                        platform_trade_date=platform_trade_date,
-                        internal_sku=summary.scope_key,
-                        connection=connection,
-                    )
-                    before_sold = baseline.selected_sold_qty if baseline else 0
-                    selected_sold = int(summary.sold_qty)
-                    delta_sold = selected_sold - before_sold
-                    if (
-                        baseline is not None
-                        and baseline.selected_fact_source == FactSource.SCAN_ESTIMATED.value
-                        and summary.fact_source is FactSource.SCAN_ESTIMATED
-                        and delta_sold < 0
-                    ):
-                        skipped.append(
-                            f"{summary.scope_key}:估算回落不自动回补库存"
-                        )
-                        continue
-                    if (
-                        baseline is not None
-                        and delta_sold == 0
-                        and _baseline_matches_summary(baseline, summary)
-                    ):
-                        replayed += 1
-                        continue
-                    idempotency_key = (
-                        "inventory-sales:"
-                        f"{platform}:{platform_trade_date.isoformat()}:"
-                        f"{summary.scope_key}:{summary.input_manifest_sha256}"
-                    )
-                    request_sha256 = _sha256_payload(
-                        {
-                            "fact_source": summary.fact_source.value,
-                            "input_manifest_sha256": summary.input_manifest_sha256,
-                            "internal_sku": summary.scope_key,
-                            "mapping_version": summary.mapping_version,
-                            "platform_name": platform,
-                            "platform_trade_date": platform_trade_date.isoformat(),
-                            "selected_sold_qty": selected_sold,
-                        }
-                    )
-                    existing = self.inventory.get_transaction_by_idempotency_key(
-                        idempotency_key,
-                        connection=connection,
-                    )
-                    if existing is not None:
-                        if existing.request_sha256 != request_sha256:
-                            raise InventoryConflictError(
-                                "销售结算幂等键与已记录内容冲突"
-                            )
-                        replayed += 1
-                        continue
-                    balance = self.inventory.get_balance(
-                        summary.scope_key,
-                        connection=connection,
-                    )
-                    if balance is None:
-                        raise InventoryAuthorityError(
-                            f"商品 {summary.scope_key} 缺少权威库存余额"
-                        )
-                    historical_baseline_only = (
-                        state.bootstrap_sales_watermark_date is not None
-                        and platform_trade_date
-                        < state.bootstrap_sales_watermark_date
-                    )
-                    baseline_only = historical_baseline_only or delta_sold == 0
-                    inventory_delta = 0 if baseline_only else -delta_sold
-                    if balance.current_qty + inventory_delta < 0:
-                        raise InventoryInsufficientError(
-                            f"商品 {summary.scope_key} 的销售扣减超过真实库存"
-                        )
-                    supporting_refs = tuple(
-                        f"{input_type}:{input_ref_id}:{input_sha256}"
-                        for input_type, input_ref_id, input_sha256 in selection.input_refs
-                    )
-                    transaction = _append_transaction(
-                        connection,
-                        internal_sku=summary.scope_key,
-                        inventory_before=balance.current_qty,
-                        inventory_delta=inventory_delta,
-                        transaction_type=(
-                            "SALES_BASELINE_SYNC"
-                            if baseline_only
-                            else (
-                                "SALES_DEDUCTION"
-                                if inventory_delta <= 0
-                                else "SALES_RESTORE"
-                            )
-                        ),
-                        source_type="PLATFORM_TRADE_DAY_SUMMARY",
-                        source_ref_id=summary.summary_id,
-                        reason=(
-                            (
-                                "回补切换水位前销售基准，不改变当前真实库存"
-                                if historical_baseline_only
-                                else "销售权威来源更新但累计销量不变，只同步基准"
-                            )
-                            if baseline_only
-                            else "按当前权威销售事实与已应用基准的差额更新真实库存"
-                        ),
-                        actor=normalized_actor,
-                        supporting_refs=supporting_refs,
-                        idempotency_key=idempotency_key,
-                        request_sha256=request_sha256,
-                        balance_version_after=(
-                            balance.version
-                            if baseline_only
-                            else balance.version + 1
-                        ),
-                        occurred_at=now,
-                        seller_operation_date=summary.seller_operation_date,
-                        platform_name=platform,
-                        platform_trade_date=platform_trade_date,
-                    )
-                    if not baseline_only:
-                        _update_balance(connection, transaction)
-                    _upsert_sales_baseline(
-                        connection,
-                        summary=summary,
-                        selection=selection,
-                        inventory_transaction_id=transaction.transaction_id,
-                        updated_at=now,
-                        existing_version=(baseline.version if baseline else None),
-                    )
-                    applied.append(transaction.transaction_id)
-                connection.commit()
-            except Exception:
-                if connection.in_transaction:
-                    connection.rollback()
-                raise
-        if self.alert_evaluator is not None:
-            for transaction_id in applied:
-                transaction = self.inventory.get_transaction(transaction_id)
-                if transaction is None:
-                    skipped.append(
-                        f"{transaction_id}:库存预警找不到已提交流水"
-                    )
-                    continue
-                try:
-                    self.alert_evaluator(transaction)
-                except Exception as exc:
-                    skipped.append(
-                        f"{transaction.internal_sku}:库存预警失败:{type(exc).__name__}"
-                    )
-        return InventorySalesBatchResult(
-            status="APPLIED" if applied else "NO_CHANGE",
-            applied_sku_count=len(applied),
-            replayed_sku_count=replayed,
-            skipped_sku_count=len(skipped),
-            transaction_ids=tuple(applied),
-            reasons=tuple(skipped),
-        )
-
+    def apply_closing_orders(self, connection, *, platform, target, evidence, actor, now):
+        """Post the qualified detail batch inside the Closing publication transaction."""
+        if not connection.in_transaction:
+            raise InventoryAuthorityError("日结库存记账需要与来源锁定共用事务")
+        inventory = self.inventory.get_authority_state(connection=connection)
+        master = RuntimeMasterDataRepository(self.runtime_repository)
+        if (inventory.authority_mode != "DB_AUTHORITY"
+                or master.authority_state(connection=connection).authority_mode != "DB_AUTHORITY"):
+            raise InventoryAuthorityError("日结扣减需要已启用的正式商品映射和实物库存")
+        if inventory.bootstrap_sales_watermark_date and target < inventory.bootstrap_sales_watermark_date:
+            raise InventoryConflictError("目标日在实物库存切换水位之前")
+        batch_id = evidence["observation_batch_id"]
+        mappings = master.compiled_mappings(connection=connection)
+        units = {item.internal_sku: item.unit for item in master.list_products(connection=connection)}
+        quantities = {}
+        for row in connection.execute(
+            "SELECT * FROM order_observation_items WHERE observation_batch_id=?", (batch_id,)
+        ):
+            resolved = mappings.resolve(platform_name=platform, platform_product_name=row["platform_product_name"],
+                                        grade=row["grade"], observed_at=datetime.fromisoformat(row["observed_at"]))
+            sku = row["internal_sku"]
+            if (row["platform_name"] != platform or row["platform_trade_date"] != target.isoformat()
+                    or not sku or row["mapping_status"] != "VERIFIED"
+                    or resolved.mapping_status.value != "VERIFIED" or resolved.internal_sku != sku
+                    or units.get(sku) != "扎"):
+                raise InventoryConflictError("日结订单明细缺少一致的正式 SKU 归属")
+            quantities[sku] = quantities.get(sku, 0) + row["order_qty"]
+        if sum(quantities.values()) != evidence["quantity"]:
+            raise InventoryConflictError("日结订单明细与锁定数量不符")
+        baselines = {row["internal_sku"]: row for row in connection.execute(
+            "SELECT * FROM inventory_sales_baselines WHERE platform_name=? AND platform_trade_date=?",
+            (platform, target.isoformat()))}
+        source_hash = evidence["content_sha256"]
+        changed_balances = []
+        for sku in sorted(quantities.keys() | baselines.keys()):
+            prior = baselines.get(sku)
+            quantity = quantities.get(sku, 0)
+            if prior and prior["source_ref_id"] == batch_id:
+                if prior["source_sha256"] != source_hash or prior["selected_sold_qty"] != quantity:
+                    raise InventoryConflictError("已记账订单来源发生冲突")
+                continue
+            delta = (prior["selected_sold_qty"] if prior else 0) - quantity
+            balance = self.inventory.get_balance(sku, connection=connection)
+            if balance is None or balance.current_qty + delta < 0:
+                raise InventoryInsufficientError("日结实物库存余额缺失或不足")
+            refs = (f"ORDER_BATCH:{batch_id}:{source_hash}",)
+            txn = _append_transaction(connection, internal_sku=sku, inventory_before=balance.current_qty,
+                inventory_delta=delta, transaction_type=("SALES_DEDUCTION" if delta < 0 else
+                    "SALES_RESTORE" if delta > 0 else "SALES_BASELINE_SYNC"), source_type="DAILY_CLOSING_ORDERS",
+                source_ref_id=batch_id, reason="跨日结算按详细订单与已记账数量的差额入账", actor=actor,
+                supporting_refs=refs, idempotency_key=f"closing-stock:{batch_id}:{sku}",
+                request_sha256=_sha256_payload({"batch": batch_id, "hash": source_hash, "sku": sku, "qty": quantity}),
+                balance_version_after=balance.version + int(delta != 0), occurred_at=now,
+                seller_operation_date=target, platform_name=platform, platform_trade_date=target)
+            if delta:
+                _update_balance(connection, txn)
+                changed_balances.append(txn)
+            _store_sales_baseline(connection, platform=platform, target=target, sku=sku, source_kind="ORDER_OBSERVED",
+                quality="ORDER_COMPLETE", quantity=quantity, source_id=batch_id, source_hash=source_hash,
+                mapping_version=mappings.mapping_version, supporting_refs=refs, transaction_id=txn.transaction_id,
+                updated_at=now)
+        return changed_balances
 
 def _require_trusted_empty_cutover_snapshot(
     repository: OperationalSummaryRepository,
@@ -977,17 +829,6 @@ def _eligible_inventory_fact(summary, selection) -> bool:
     )
 
 
-def _baseline_matches_summary(baseline, summary) -> bool:
-    return bool(
-        baseline.selected_fact_source == summary.fact_source.value
-        and baseline.quality_level == summary.quality_level.value
-        and baseline.selected_sold_qty == int(summary.sold_qty)
-        and baseline.source_ref_id == summary.summary_id
-        and baseline.source_sha256 == summary.input_manifest_sha256
-        and baseline.mapping_version == summary.mapping_version
-    )
-
-
 def _upsert_sales_baseline(
     connection,
     *,
@@ -995,12 +836,20 @@ def _upsert_sales_baseline(
     selection,
     inventory_transaction_id: str,
     updated_at: datetime,
-    existing_version: int | None,
 ) -> None:
     supporting_refs = tuple(
         f"{input_type}:{input_ref_id}:{input_sha256}"
         for input_type, input_ref_id, input_sha256 in selection.input_refs
     )
+    _store_sales_baseline(connection, platform=summary.platform_name, target=summary.platform_trade_date,
+        sku=summary.scope_key, source_kind=summary.fact_source.value, quality=summary.quality_level.value,
+        quantity=int(summary.sold_qty), source_id=summary.summary_id, source_hash=summary.input_manifest_sha256,
+        mapping_version=summary.mapping_version, supporting_refs=supporting_refs,
+        transaction_id=inventory_transaction_id, updated_at=updated_at)
+
+
+def _store_sales_baseline(connection, *, platform, target, sku, source_kind, quality, quantity,
+                          source_id, source_hash, mapping_version, supporting_refs, transaction_id, updated_at):
     connection.execute(
         """
         INSERT INTO inventory_sales_baselines(
@@ -1024,22 +873,15 @@ def _upsert_sales_baseline(
             updated_at = excluded.updated_at
         """,
         (
-            summary.platform_name,
-            summary.platform_trade_date.isoformat(),
-            summary.scope_key,
-            summary.fact_source.value,
-            summary.quality_level.value,
-            int(summary.sold_qty),
-            summary.summary_id,
-            summary.input_manifest_sha256,
-            summary.mapping_version,
+            platform, target.isoformat(), sku, source_kind, quality, quantity,
+            source_id, source_hash, mapping_version,
             json.dumps(
                 supporting_refs,
                 ensure_ascii=False,
                 separators=(",", ":"),
             ),
-            inventory_transaction_id,
-            1 if existing_version is None else existing_version + 1,
+            transaction_id,
+            1,
             _datetime_to_text(updated_at),
         ),
     )

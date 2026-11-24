@@ -678,7 +678,7 @@ def _non_negative_decimal(value: object) -> Decimal:
         raise OrderObservationError(
             "order_transaction_amount must use an exact decimal"
         )
-    text = str(value or "").strip()
+    text = "" if value is None else str(value).strip()
     text = re.sub(r"^(?:成交金额|合计)[:：]?\s*", "", text)
     text = text.removeprefix("￥").strip()
     try:

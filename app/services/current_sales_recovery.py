@@ -73,6 +73,25 @@ def current_sales_cadence_from_environment(environ=None) -> timedelta | None:
         raise ValueError("current sales cadence is out of range") from exc
 
 
+def runtime_sales_cadence(runtime, requested):
+    """After cutover every consumer uses the installed sales scan interval."""
+    from app.services.daily_closing import first_inventory_closing_date
+    from app.services.uia_listing_runtime import UIA_LIGHT_JOB_ID
+    if not runtime.db_path.is_file():
+        return requested
+    with closing(runtime.connect_read()) as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='operational_time_policies'").fetchone():
+            return requested
+        if first_inventory_closing_date(connection) is None:
+            return requested
+        row = connection.execute("SELECT schedule_expression FROM automation_jobs WHERE job_id=? "
+                                 "AND schedule_kind='INTERVAL_MINUTES'", (UIA_LIGHT_JOB_ID,)).fetchone()
+        if row is None or int(row[0]) <= 0:
+            raise ValueError("已切换的当前销量缺少有效轻扫周期")
+        return timedelta(minutes=int(row[0]))
+
+
 @dataclass(frozen=True, slots=True)
 class RecoveryProgress:
     parent: AutomationRun
@@ -378,6 +397,7 @@ class CurrentSalesRecoveryService:
             context.platform_trade_date, policy_version=context.time_policy_version
         )
         anchor = state.selected.observed_at if state.selected else start
+        anchor = max(anchor, time_service.policy_registry.select(now).effective_from)
         return self.automation.ensure_run(
             job=job,
             scheduled_for=anchor,
@@ -414,6 +434,10 @@ class CurrentSalesRecoveryService:
         allowed = {RECOVERY_JOB_ID, ORDER_JOB_ID}
         if DailyClosingService(self.runtime).configured():
             allowed.update({CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID})
+            from app.services.daily_closing import first_inventory_closing_date, REVIEW_MAINTENANCE_JOB
+            with closing(self.runtime.connect_read()) as connection:
+                if first_inventory_closing_date(connection):
+                    allowed.add(REVIEW_MAINTENANCE_JOB)
         from app.services.uia_listing_runtime import uia_listing_jobs
         listing_jobs = uia_listing_jobs()
         if any(expected.job_id in jobs for expected in listing_jobs):
@@ -606,6 +630,13 @@ class CurrentSalesRecoveryService:
         selected_jobs = {item.job_id for item in current_sales_recovery_jobs(enabled=True)}
         if closing_enabled:
             selected_jobs.update((CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID))
+            from app.services.daily_closing import REVIEW_MAINTENANCE_JOB, first_inventory_closing_date
+            from app.services.automation import REVIEW_TIMEOUT_MAINTENANCE
+            from app.services.operations_automation import ReviewTimeoutAutomationHandler
+            with closing(self.runtime.connect_read()) as connection:
+                if first_inventory_closing_date(connection):
+                    selected_jobs.add(REVIEW_MAINTENANCE_JOB)
+                    handlers[REVIEW_TIMEOUT_MAINTENANCE] = ReviewTimeoutAutomationHandler(self.runtime)
         if uia_listing is not None:
             from app.services.uia_listing_runtime import uia_listing_jobs
             selected_jobs.update(item.job_id for item in uia_listing_jobs())

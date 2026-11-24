@@ -161,7 +161,7 @@ def build_execution_coordinator(
     repository, importer, *, products, queue_dir, configured_account_id=""
 ):
     """Use the same fixed workbook/identity settings as Operations Web."""
-    from app.services.current_sales_recovery import current_sales_cadence_from_environment
+    from app.services.current_sales_recovery import current_sales_cadence_from_environment, runtime_sales_cadence
     profile = os.environ.get('PRA_ENV', 'production').strip().lower()
     if profile not in {'development', 'production'}:
         profile = 'production'
@@ -175,7 +175,7 @@ def build_execution_coordinator(
         queue_root=queue_dir, applet_uri=os.environ.get('SHADOWBOT_APPLET_URI', ''),
         execution_profile=profile,
         configured_account_id=configured_account_id,
-        current_sales_expected_cadence=current_sales_cadence_from_environment(),
+        current_sales_expected_cadence=runtime_sales_cadence(repository, current_sales_cadence_from_environment()),
     )
     return TaskExecutionCoordinator(service, executor=importer.executor)
 

@@ -597,6 +597,10 @@ class MasterDataManagementService:
                 or state.cutover_event_sequence is None
             ):
                 raise RuntimeMasterDataError("Runtime authority is not active.")
+            from app.services.operational_time import F3_TIME_POLICY_VERSION
+            if connection.execute("SELECT 1 FROM operational_time_policies WHERE policy_version=?",
+                                  (F3_TIME_POLICY_VERSION,)).fetchone():
+                raise RuntimeMasterDataError("跨日经营链已启用，主数据变更须沿当前来源修正")
             cutover_row = connection.execute(
                 "SELECT event_type, request_sha256, payload_json "
                 "FROM master_data_authority_events WHERE event_sequence = ?",

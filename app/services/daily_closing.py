@@ -1,12 +1,12 @@
 """Frozen historical order closing on the existing Automation/Review ledgers.
 
-No settlement, inventory application, platform write or independent scheduler.
+Activated inventory posting and the historical source are committed together.
 The combined current-sales host owns progress and repairs notification handoffs.
 """
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import hashlib
@@ -25,8 +25,9 @@ from app.repositories.automation_repository import (
 )
 from app.repositories.operational_summary_repository import OperationalSummaryRepository
 from app.services.automation import CHILD_ONLY, FULL_MARKET_SCAN, MANUAL_ONLY, ORDER_SCAN
+from app.services.authoritative_inventory import InventorySalesApplicationService
 from app.services.notification_outbox import NotificationOutboxService
-from app.services.operational_time import OperationalTimeService
+from app.services.operational_time import F3_TIME_POLICY_VERSION, OperationalTimeService
 from app.services.order_observation import (
     OrderObservationBatchInput, OrderObservationImporter, OrderObservationInput,
     normalize_order_observation_batch, order_batch_content_sha256, zero_refund_items_from_metadata,
@@ -41,6 +42,19 @@ LOCKED = "DAILY_CLOSING_LOCKED"
 STARTED = "DAILY_CLOSING_READ_STARTED"
 REVIEW_TYPE = "daily_sales_closing"
 ACTIVE = {AutomationRunStatus.SCHEDULED, AutomationRunStatus.RUNNING}
+REVIEW_MAINTENANCE_JOB = "AUTOMATION-REVIEW-TIMEOUT-MAINTENANCE"
+
+
+def first_inventory_closing_date(connection):
+    row = connection.execute(
+        "SELECT effective_from, timezone_name, platform_cutoff_local_time FROM operational_time_policies "
+        "WHERE policy_version=?", (F3_TIME_POLICY_VERSION,)).fetchone()
+    if not row:
+        return None
+    activated = datetime.fromisoformat(row["effective_from"]).astimezone(ZoneInfo(row["timezone_name"]))
+    cutoff = datetime.combine(activated.date(), time.fromisoformat(row["platform_cutoff_local_time"]),
+                              tzinfo=activated.tzinfo)
+    return cutoff.date() + timedelta(days=1 + int(activated > cutoff))
 
 
 def closing_jobs():
@@ -71,7 +85,9 @@ class DailyClosingService:
         from app.services.uia_listing_runtime import uia_listing_jobs
         expected = {job.job_id: job for job in (*current_jobs, *closing_jobs(), *uia_listing_jobs())}
         actual = {job.job_id: job for job in self.automation.list_jobs()}
-        if (any(job.job_id not in expected and job.enabled for job in actual.values())
+        with closing(self.runtime.connect_read()) as connection:
+            maintenance = {REVIEW_MAINTENANCE_JOB} if first_inventory_closing_date(connection) else set()
+        if (any(job.job_id not in expected and job.job_id not in maintenance and job.enabled for job in actual.values())
                 or any(job.job_id not in actual for job in current_jobs)):
             raise ValueError("Closing setup requires the isolated current-sales composition; legacy jobs are not allowed")
         for job_id in actual:
@@ -204,9 +220,13 @@ class DailyClosingService:
         """The existing host invokes this before/after dispatch, including restart."""
         if not self.configured():
             return ()
-        target = self.time_service().classify(now).platform_trade_date - timedelta(days=1)
+        time_service = self.time_service()
+        target = time_service.classify(now).platform_trade_date - timedelta(days=1)
         enabled = self.automation.get_job(CLOSING_JOB_ID).enabled and not self.host_paused()
-        if enabled and now >= self.due_at(target, now=now) and not self.history(target):
+        due = self.due_at(target, now=now)
+        policy = time_service.policy_registry.select(now)
+        if (enabled and now >= due and not self.history(target)
+                and (policy.policy_version != F3_TIME_POLICY_VERSION or due >= policy.effective_from)):
             self._request(target, mode="AUTO", attempt=1, now=now)
         errors = []
         for parent, payload in self.requests():
@@ -339,9 +359,11 @@ class DailyClosingService:
                 payload={"execution_mode": "READ_ONLY"}, created_at=now)
         return True
 
-    def qualified_batch(self, batch_id, *, target):
-        with closing(self.runtime.connect_read()) as connection:
-            connection.execute("BEGIN")
+    def qualified_batch(self, batch_id, *, target, connection=None):
+        owns_connection = connection is None
+        with (closing(self.runtime.connect_read()) if connection is None else nullcontext(connection)) as connection:
+            if owns_connection:
+                connection.execute("BEGIN")
             stored = connection.execute("SELECT * FROM order_observation_batches WHERE observation_batch_id=?", (batch_id,)).fetchone()
             if stored is None or stored["trade_day_status"] != "CLOSED" or stored["requested_platform_trade_date"] != target.isoformat() or stored["platform_name"] != MAYI_HUATUAN_PLATFORM:
                 raise ValueError("Closing requires an exact frozen historical source")
@@ -375,6 +397,7 @@ class DailyClosingService:
 
     def _lock(self, context, parent, payload, evidence, *, now):
         target = date.fromisoformat(payload["target_trade_date"])
+        changed_balances = []
         with closing(self.runtime.connect_write()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             validate_live_automation_claim_in_transaction(connection, context.claim, now=now)
@@ -385,10 +408,18 @@ class DailyClosingService:
                 return AutomationRunOutcome(AutomationRunStatus.SKIPPED, error_code="CLOSING_ALREADY_LOCKED")
             if payload["mode"] == "MAINTENANCE" and (history[0]["observation_batch_id"] if history else "") != payload["expected_source"]:
                 return AutomationRunOutcome(AutomationRunStatus.FAILED, error_code="CLOSING_MAINTENANCE_CONFLICT")
+            first_date = first_inventory_closing_date(connection)
+            if first_date is not None and target >= first_date:
+                verified = self.qualified_batch(evidence["observation_batch_id"], target=target, connection=connection)
+                if verified != evidence:
+                    raise ValueError("库存记账前日结来源校验不一致")
+                changed_balances = InventorySalesApplicationService(self.runtime).apply_closing_orders(
+                    connection, platform=MAYI_HUATUAN_PLATFORM, target=target, evidence=verified,
+                    actor=payload["actor"], now=now)
             _insert_event(connection, run_id=parent.run_id, event_type=LOCKED,
                 from_status=parent.run_status, to_status=parent.run_status,
                 payload={**payload, **evidence, "recorded_at": now.isoformat()}, created_at=now)
-            # Evidence repairs only Closing reviews for this platform/date. No Task or inventory side effects.
+            # Evidence repairs only Closing reviews for this platform/date.
             pending_reviews = connection.execute(
                 "SELECT review_task_id FROM review_tasks WHERE review_type=? AND platform_name=? AND trade_date=? AND review_status=?",
                 (REVIEW_TYPE, MAYI_HUATUAN_PLATFORM, target.isoformat(), ReviewTaskStatus.PENDING.value),
@@ -400,7 +431,17 @@ class DailyClosingService:
                  MAYI_HUATUAN_PLATFORM, target.isoformat(), ReviewTaskStatus.PENDING.value))
             for review in pending_reviews:
                 self.runtime._cancel_review_outbox_on_connection(connection, review["review_task_id"], changed_at=now)
-        return AutomationRunOutcome(AutomationRunStatus.SUCCESS, output_manifest_sha256=evidence["content_sha256"], event_payload=evidence)
+        alert_errors = []
+        if changed_balances:
+            from app.services.inventory_alert import InventoryAlertService
+            alerts = InventoryAlertService(self.runtime)
+            for transaction in changed_balances:
+                try:
+                    alerts.evaluate_transaction(transaction)
+                except Exception as exc:
+                    alert_errors.append({"transaction_id": transaction.transaction_id, "error": type(exc).__name__})
+        return AutomationRunOutcome(AutomationRunStatus.SUCCESS, output_manifest_sha256=evidence["content_sha256"],
+                                    event_payload={**evidence, "inventory_alert_errors": alert_errors} if alert_errors else evidence)
 
     def view(self, target):
         history = self.history(target)

@@ -185,6 +185,10 @@ class AutomationSchedulePlanner:
                 now=current,
                 max_windows=self.max_windows_per_job,
             )
+            from app.services.operational_time import F3_TIME_POLICY_VERSION
+            policy = self.operational_time.policy_registry.select(current)
+            if policy.policy_version == F3_TIME_POLICY_VERSION:
+                windows = tuple(slot for slot in windows if slot >= policy.effective_from)
             truncated_total += truncated
             if not windows:
                 missed_ids.extend(

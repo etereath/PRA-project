@@ -211,6 +211,8 @@ class OperationsWebApplication:
         self.container = container
         if current_sales_expected_cadence is None:
             current_sales_expected_cadence = container.settings.current_sales_expected_cadence
+        from app.services.current_sales_recovery import runtime_sales_cadence
+        current_sales_expected_cadence = runtime_sales_cadence(container.runtime_repository, current_sales_expected_cadence)
         self.master_data = RuntimeMasterDataProvider(
             container.runtime_repository,
             configured_account_id=container.settings.account_id,

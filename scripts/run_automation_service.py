@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -277,9 +278,9 @@ def main(*, current_sales_reader=None, clock=None) -> int:
     except (AttributeError, OSError):
         pass
     args = build_parser().parse_args()
-    from app.services.current_sales_recovery import current_sales_cadence_from_environment
+    from app.services.current_sales_recovery import current_sales_cadence_from_environment, runtime_sales_cadence
 
-    cadence = current_sales_cadence_from_environment()
+    cadence = runtime_sales_cadence(SQLiteRuntimeRepository(args.runtime_db), current_sales_cadence_from_environment())
     if args.enable_uia_listing_read_only and cadence is None:
         raise ValueError("UIA list scans require the F1/F2 cadence composition")
     if args.sky_stdio_read_only:
@@ -631,6 +632,10 @@ def _run_current_sales_host(args, *, cadence, reader, clock=None) -> int:
             from app.services.uia_listing_runtime import uia_listing_jobs
             existing = {job.job_id: job for job in repository.list_jobs()}
             expected_ids = {job.job_id for job in (*current_sales_recovery_jobs(enabled=True), *closing_jobs(), *uia_listing_jobs())}
+            from app.services.daily_closing import REVIEW_MAINTENANCE_JOB, first_inventory_closing_date
+            with closing(runtime.connect_read()) as connection:
+                if first_inventory_closing_date(connection):
+                    expected_ids.add(REVIEW_MAINTENANCE_JOB)
             if any(job.enabled and job.job_id not in expected_ids for job in existing.values()):
                 raise ValueError("Active legacy jobs must be retired before F1/F2 composition")
             for job in current_sales_recovery_jobs(enabled=True):

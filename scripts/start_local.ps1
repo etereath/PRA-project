@@ -7,6 +7,12 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$InstalledLauncher = Join-Path $ProjectRoot "data/runtime/operating-cycle-launcher.txt"
+if (Test-Path -LiteralPath $InstalledLauncher) {
+    $Launcher = [IO.File]::ReadAllText($InstalledLauncher, [Text.Encoding]::UTF8).Trim()
+    & pwsh.exe -NoProfile -File $Launcher -Mode Web -HostName $HostName -Port $Port
+    exit $LASTEXITCODE
+}
 $LocalEnvPath = Join-Path $PSScriptRoot "local_env.ps1"
 $ExampleEnvPath = Join-Path $PSScriptRoot "local_env.example.ps1"
 

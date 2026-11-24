@@ -397,7 +397,7 @@ class ExecutionAuthorizationApplicationService:
                 )
             if action_type is TaskActionType.UPDATE_PRICE:
                 envelope = {
-                    'version': 1,
+                    'version': 2,
                     'capability': Capability.SUBMIT_EXECUTION.value,
                     'principal_subject': authenticated_principal.subject,
                     'idempotency_hash': digest_json(key),

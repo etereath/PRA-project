@@ -122,6 +122,8 @@ class AutomationRepository:
         with closing(self.runtime_repository.connect_write()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                if job.enabled:
+                    self._check_retired_job(connection, job)
                 existing = connection.execute(
                     """
                     SELECT job_type, schedule_kind,
@@ -349,6 +351,8 @@ class AutomationRepository:
         now: datetime,
     ) -> None:
         for previous_job_id, successor in pairs:
+            if successor.enabled:
+                AutomationRepository._check_retired_job(connection, successor)
             config_json = _json_dump(successor.config)
             platform_name = str(
                 successor.config.get("platform_name") or ""
@@ -471,6 +475,24 @@ class AutomationRepository:
             ).fetchall()
         return [_row_to_job(row) for row in rows]
 
+    @staticmethod
+    def _check_retired_job(connection, job):
+        from app.services.operational_time import F3_TIME_POLICY_VERSION
+        if not connection.execute("SELECT 1 FROM operational_time_policies WHERE policy_version=?",
+                                  (F3_TIME_POLICY_VERSION,)).fetchone():
+            return
+        from app.services.current_sales_recovery import current_sales_recovery_jobs
+        from app.services.daily_closing import REVIEW_MAINTENANCE_JOB, closing_jobs
+        from app.services.uia_listing_runtime import uia_listing_jobs
+        from app.services.automation import REVIEW_TIMEOUT_MAINTENANCE
+        identities = {item.job_id: item.job_type for item in
+                      (*current_sales_recovery_jobs(enabled=True), *closing_jobs(), *uia_listing_jobs())}
+        identities[REVIEW_MAINTENANCE_JOB] = REVIEW_TIMEOUT_MAINTENANCE
+        if job.job_type in {*identities.values(), "PLATFORM_TRADE_DAY_SETTLEMENT", "SALES_PLAN_INPUT_BUILD",
+                             "DAILY_TASK_GENERATION", "PRE_CUTOFF_FULL_SCAN", "POST_CUTOFF_PULSE"}:
+            if identities.get(job.job_id) != job.job_type:
+                raise ValueError("该旧作业已在 F3 退役")
+
     def validate_job_static_identity(self, expected: AutomationJob) -> None:
         """Reject drift in immutable identity while preserving operator fields."""
 
@@ -592,6 +614,7 @@ class AutomationRepository:
                     return _row_to_run(existing), False
                 # Caller scope checks must share the insertion write transaction.
                 # Exact replay keeps its original handoff and skips creation checks.
+                self._check_retired_job(connection, job)
                 if before_create is not None:
                     before_create(connection)
                 connection.execute(

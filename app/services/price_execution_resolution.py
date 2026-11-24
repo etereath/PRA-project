@@ -227,12 +227,11 @@ class PriceExecutionResolutionApplicationService:
     @staticmethod
     def is_resolved(connection, operation_id):
         return connection.execute(
-            "SELECT 1 FROM task_status_history h JOIN shadowbot_operations o ON o.task_id = h.task_id "
+            "SELECT 1 FROM shadowbot_operations o "
             "JOIN tasks t ON t.task_id = o.task_id JOIN shadowbot_write_locks w ON w.operation_id = o.operation_id "
             "WHERE o.operation_id = ? AND o.resolution_status = 'MANUAL_HANDLED' AND o.status = 'MANUAL_HANDLED' "
-            "AND h.history_id = ? AND h.reason = 'price_execution_human_resolved' "
-            "AND t.task_status = 'skipped' AND w.status = 'RELEASED'",
-            (operation_id, _identity('PRICE-RESOLVED-', operation_id))).fetchone() is not None
+            "AND o.resolved_at IS NOT NULL AND t.task_status = 'skipped' AND w.status = 'RELEASED'",
+            (operation_id,)).fetchone() is not None
 
     def _require(self, principal):
         if not self.authorization.allows(principal, Capability.HANDLE_REVIEW):

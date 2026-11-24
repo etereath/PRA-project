@@ -130,7 +130,10 @@ class TaskExecutionCoordinator:
         if (datetime.fromisoformat(envelope['expires_at']) <= now or any(
                 t.expires_at and _utc(t.expires_at) <= now for t in tasks)):
             return self._note(batch_id, 'EXPIRED', now, close=True, task_status='expired')
-        if envelope['context'] != self.service.continuation_context():
+        target_context = self.service.continuation_context()
+        if (envelope.get('version') != 2 or
+                any(envelope['context'].get(key) != target_context[key]
+                    for key in ('execution_profile', 'applet_uri_sha256'))):
             return self._note(batch_id, 'RECONFIRM', now, close=True)
         try:
             facts = self.service._revalidate(tuple(envelope['task_ids']), now,
@@ -147,10 +150,6 @@ class TaskExecutionCoordinator:
         if qualified_target is not None:
             return self._note(batch_id, 'ALREADY_APPLIED', now, close=True, task_status='skipped',
                               evidence={'platform_observation': qualified_target})
-        # Old persisted S1 envelopes remain non-write authority. New S2
-        # target-satisfied decisions never create a continuation.
-        if envelope.get('resolution_only'):
-            return self._note(batch_id, 'RECONFIRM', now, close=True)
         try:
             self.service.check_observation_authorization(
                 envelope.get('observation_guard', {}), facts, now
@@ -172,6 +171,9 @@ class TaskExecutionCoordinator:
                 or manifest['manifest_sha256'] != batch['manifest_sha256']):
             return self._note(batch_id, 'RECONFIRM', now, close=True)
         profile = self.service.execution_profile
+        # The original queue owns delivery and any later reconciliation.
+        if envelope['context'].get('queue_root') != target_context['queue_root']:
+            return self._note(batch_id, 'BLOCKED', now)
         try:
             self.service.mark_platform_side_effect_boundary(
                 operation_id=batch_id,
