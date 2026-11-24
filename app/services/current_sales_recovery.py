@@ -19,7 +19,6 @@ from typing import Callable
 from app.adapters.mayi_huatuan_order import (
     MAYI_HUATUAN_PLATFORM,
     MayiHuatuanOrderPageReader,
-    MayiHuatuanOrderReadOnlyAdapter,
     OrderReadOnlyRequest,
 )
 from app.automation_models import (
@@ -29,6 +28,7 @@ from app.automation_models import (
     AutomationRunOutcome,
     AutomationScheduleResult,
 )
+from app.adapters.mayi_huatuan_uia import UiaReadError
 from app.enums import AutomationRunStatus, IncidentCategory, IncidentStatus
 from app.repositories.automation_repository import AutomationRepository
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
@@ -46,10 +46,8 @@ from app.services.current_sales_observation import (
     import_current_sales_capture,
 )
 from app.services.operational_time import OperationalTimeService
-from app.services.order_observation import OrderObservationImporter
 from app.services.order_scan_automation import (
     FullMarketScanOrderDispatchHandler,
-    OrderScanHandler,
 )
 from app.services.product_mapping import CompiledProductMappings
 
@@ -196,7 +194,7 @@ def current_sales_recovery_jobs(*, enabled: bool) -> tuple[AutomationJob, ...]:
         AutomationJob(
             ORDER_JOB_ID,
             ORDER_SCAN,
-            "当前销量恢复订单读取",
+            "当前销量累计读取",
             False,
             CHILD_ONLY,
             "-",
@@ -416,14 +414,20 @@ class CurrentSalesRecoveryService:
         allowed = {RECOVERY_JOB_ID, ORDER_JOB_ID}
         if DailyClosingService(self.runtime).configured():
             allowed.update({CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID})
-        if any(job_id not in allowed for job_id in jobs):
+        from app.services.uia_listing_runtime import uia_listing_jobs
+        listing_jobs = uia_listing_jobs()
+        if any(expected.job_id in jobs for expected in listing_jobs):
+            for expected in listing_jobs:
+                self.automation.validate_job_static_identity(expected)
+            allowed.update(expected.job_id for expected in listing_jobs)
+        if any(job.job_id not in allowed and job.enabled for job in jobs.values()):
             raise ValueError(
                 "other automation jobs require F3 composition cutover first"
             )
         return jobs[RECOVERY_JOB_ID]
 
     def request_observation(
-        self, *, now: datetime
+        self, *, now: datetime, resume_transient: bool = False
     ) -> tuple[AutomationRun, bool] | None:
         """A normal cadence read, distinct from the active recovery evidence.
 
@@ -432,19 +436,40 @@ class CurrentSalesRecoveryService:
         """
         job = self.configured_job()
         state = self.current(now=now)
-        if not job.enabled or self.health(state, now=now).level != "S1":
+        if not job.enabled:
             return None
-        assert state.selected is not None
+        baseline = _baseline_key(state)
+        key = "current-sales-observation:" + baseline
+        if self.health(state, now=now).level == "S1":
+            scheduled = state.selected.observed_at + self.expected_cadence
+        elif resume_transient:
+            progress = self.progress(state, now=now)
+            if progress is None or progress.work.run_status != AutomationRunStatus.FAILED or progress.work.finished_at is None:
+                return None
+            failure = progress.work
+            if failure.error_code != "UIA_NETWORK_OR_LOAD_ERROR" and not (
+                failure.error_code == "AUTOMATION_HANDLER_FAILED"
+                and failure.error_message.partition(" [")[0] == "UIA_NETWORK_OR_LOAD_ERROR"
+            ):
+                return None
+            scheduled = progress.work.finished_at + self.expected_cadence
+            if now < scheduled:
+                return None
+            # One ordinary observation after this failed recovery. Polls and
+            # restarts reuse it, including if that observation has also failed.
+            key += ":after:" + progress.work.run_id
+        else:
+            return None
         time_service = OperationalTimeService(
             policies=self.automation.load_operational_time_policies()
         )
         return self.automation.ensure_run(
             job=job,
-            scheduled_for=state.selected.observed_at + self.expected_cadence,
+            scheduled_for=scheduled,
             time_context=time_service.classify(now),
             initial_status=AutomationRunStatus.SCHEDULED,
             now=now,
-            logical_run_key="current-sales-observation:" + _baseline_key(state),
+            logical_run_key=key,
             event_type=OBSERVATION_EVENT,
             event_payload={
                 "baseline_key": _baseline_key(state),
@@ -461,11 +486,25 @@ class CurrentSalesRecoveryService:
         notification_channel: str | None = None,
         owner_token: str | None = None,
         regular_observation: bool = False,
+        uia_listing=None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> AutomationCycleResult:
         """An existing Automation host calls this; no daemon or HTTP GET writes."""
+        if should_stop is not None and should_stop():
+            return AutomationCycleResult(AutomationScheduleResult(), blocked_reason="STOP_REQUEST")
         job = self.configured_job()
+        if uia_listing is None:
+            from app.services.uia_listing_runtime import UIA_FULL_JOB_ID, UIA_LIGHT_JOB_ID
+            if any(item.job_id in {UIA_FULL_JOB_ID, UIA_LIGHT_JOB_ID} for item in self.automation.list_jobs()):
+                raise ValueError("persisted UIA list jobs require their read-only handlers")
+        else:
+            from app.adapters.mayi_huatuan_uia import current_sales_uia_phase
+            if current_sales_uia_phase(clock())[1] == "TODAY_SUPPLY":
+                # The regular Light Scan imports the same complete cumulative
+                # source. Recovery still handles missing/failed observations.
+                regular_observation = False
         if regular_observation:
-            self.request_observation(now=clock())
+            self.request_observation(now=clock(), resume_transient=uia_listing is not None)
         self.request(now=clock())
         notification_errors = self._sync_health_safely(
             now=clock(), channel=notification_channel
@@ -484,17 +523,6 @@ class CurrentSalesRecoveryService:
         operational_time = OperationalTimeService(
             policies=self.automation.load_operational_time_policies()
         )
-        order = OrderScanHandler(
-            adapter=MayiHuatuanOrderReadOnlyAdapter(
-                reader, operational_time=operational_time
-            ),
-            importer=OrderObservationImporter(
-                self.runtime, operational_time=operational_time, clock=clock
-            ),
-            mappings_provider=mappings_provider,
-            batch_id_factory=lambda run: f"CURRENT-ORDER-{run.run_id}",
-        )
-
         def read_order(run, context):
             # A queued run crossing cutoff cannot claim to recover today's facts.
             if (
@@ -510,8 +538,8 @@ class CurrentSalesRecoveryService:
                     AutomationRunStatus.SKIPPED, error_code="CURRENT_FACT_ALREADY_FRESH"
                 )
             try:
-                # An opt-in trusted Reader selects the provider from observed
-                # page state. None means order rollover, never a guessed zero.
+                # Intraday observation/recovery only reads cumulative sales.
+                # Order-management reads belong exclusively to Closing below.
                 read_cumulative = getattr(reader, "read_current_trade_day_sales_read_only", None)
                 if callable(read_cumulative):
                     target = context.bind_order_scan_target_trade_date(run.platform_trade_date)
@@ -532,7 +560,15 @@ class CurrentSalesRecoveryService:
                     finally:
                         if callable(wait_callback):
                             wait_callback(None)
-                return order(run, context)
+                return AutomationRunOutcome(
+                    AutomationRunStatus.FAILED,
+                    error_code="CURRENT_SALES_CUMULATIVE_UNAVAILABLE",
+                )
+            except UiaReadError as exc:
+                if exc.code != "UIA_NETWORK_OR_LOAD_ERROR":
+                    raise
+                return AutomationRunOutcome(AutomationRunStatus.FAILED, error_code=exc.code,
+                                            error_message=str(exc))
             except ConfirmedCalibrationFailure as exc:
                 return AutomationRunOutcome(
                     AutomationRunStatus.FAILED,
@@ -557,17 +593,34 @@ class CurrentSalesRecoveryService:
 
             parent_handler = combined_parent
             read_order = combined_order
+        handlers = {FULL_MARKET_SCAN: parent_handler, ORDER_SCAN: read_order}
+        if uia_listing is not None:
+            from app.services.uia_listing_runtime import UIA_FULL_JOB_ID
+            previous_parent = parent_handler
+
+            def dispatch(run, context):
+                return (uia_listing.dispatch if run.job_id == UIA_FULL_JOB_ID else previous_parent)(run, context)
+
+            handlers[FULL_MARKET_SCAN] = dispatch
+            handlers.update(uia_listing.handlers())
+        selected_jobs = {item.job_id for item in current_sales_recovery_jobs(enabled=True)}
+        if closing_enabled:
+            selected_jobs.update((CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID))
+        if uia_listing is not None:
+            from app.services.uia_listing_runtime import uia_listing_jobs
+            selected_jobs.update(item.job_id for item in uia_listing_jobs())
         cycle = AutomationService(
             self.automation,
-            handlers={
-                FULL_MARKET_SCAN: parent_handler,
-                ORDER_SCAN: read_order,
-            },
+            handlers=handlers,
             clock=clock,
             operational_time=operational_time,
             owner_token=owner_token,
             lease_seconds=600,
+            allowed_job_ids=selected_jobs,
+            should_stop=should_stop,
         ).run_cycle()
+        if should_stop is not None and should_stop():
+            return replace(cycle, blocked_reason="STOP_REQUEST", errors=cycle.errors + notification_errors)
         notification_errors += self._sync_health_safely(
             now=clock(), channel=notification_channel
         )

@@ -43,10 +43,13 @@ def render_closing(model, *, csrf_token, can_maintain, receipt=""):
             content.append(f'<input type="hidden" name="{name}" value="{html(value)}">')
         content.append('<label>维护原因<input name="reason" required maxlength="500"></label><button>提交历史维护采集</button></form></section>')
     if model["snapshot"]:
-        content.append('<section class="panel"><h3>冻结订单明细</h3><table><thead><tr><th>品种</th><th>等级</th><th>数量</th><th>成交金额</th><th>下单时间</th><th>第几次购买</th></tr></thead><tbody>')
-        for item in model["snapshot"].items:
+        content.append('<section class="panel"><h3>冻结订单明细</h3><table><thead><tr><th>品种</th><th>等级</th><th>数量</th><th>成交金额</th><th>下单时间</th><th>第几次购买</th><th>退款</th></tr></thead><tbody>')
+        rows = [(item, False) for item in model["snapshot"].items]
+        rows += [(item, True) for item in model.get("zero_refund_items", ())]
+        for item, refunded in rows:
             cells = (item.platform_product_name, item.grade, item.order_qty, item.order_transaction_amount,
-                     item.order_created_at.isoformat(), item.purchase_sequence if item.purchase_sequence is not None else "未读取")
+                     item.order_created_at.isoformat(), item.purchase_sequence if item.purchase_sequence is not None else "未读取",
+                     "已退款" if refunded else "—")
             content.append('<tr>' + ''.join(f'<td>{html(value)}</td>' for value in cells) + '</tr>')
         content.append('</tbody></table></section>')
     content.append('<section class="panel"><h3>请求与维护记录</h3>')

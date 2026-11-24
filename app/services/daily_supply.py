@@ -8,7 +8,7 @@ from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
 from app.operations_web.auth import Capability
 from app.repositories.automation_repository import AutomationRepository
 from app.repositories.daily_supply_repository import DailySupplyRepository
-from app.services.current_sales import CurrentSalesQueryService
+from app.services.current_sales import CurrentSalesQueryService, CurrentSalesScope, CurrentSalesState
 from app.services.harvest_forecast import forecast_group_key
 from app.services.operational_time import OperationalTimeService
 from app.services.product_mapping import normalize_mapping_text
@@ -21,6 +21,37 @@ STAGE_LABELS = {
     "CARRYOVER_CONFIRMED": "确认结余",
 }
 SUPPLY_PRIORITY = ("PACKAGED_ACTUAL", "HARVEST_ESTIMATE", "PRODUCTION_FORECAST")
+
+
+def _group_commitment(sales, master, group):
+    # Exact business groups remain usable before Product/Mapping cutover. An
+    # alias or different grade label needs the existing whole-range SKU proof;
+    # today's mapping alone cannot relabel historical cumulative sales.
+    exact = tuple(state for state in sales.groups if
+                  (state.scope.platform_product_name, state.scope.grade) == group[:2])
+    sources = {state.scope: state for state in exact if state.scope.unit == group[2]}
+    if master.authority_mode == "DB_AUTHORITY":
+        skus = {product.internal_sku for product in master.products if
+                tuple(map(normalize_mapping_text, (product.product_name, product.grade, product.unit))) == group}
+        for projection in sales.sku_projections:
+            if (projection.reason == "CONFIRMED" and projection.internal_sku in skus
+                    and projection.mapping_snapshot_sha256 == master.mapping_snapshot_sha256
+                    and projection.source.scope.unit == group[2]):
+                sources[projection.source.scope] = projection.source
+    values = tuple(sources.values())
+    if not values:
+        return next(iter(exact), None)  # retain the existing unit-mismatch diagnostic
+    if len(values) == 1:
+        return values[0]
+    qualified = all(value.quality == "CONFIRMED" and value.quantity is not None for value in values)
+    return CurrentSalesState(
+        CurrentSalesScope(sales.total.scope.platform_name, sales.total.scope.platform_trade_date,
+                          group[0], group[1], group[2]),
+        sum(value.quantity for value in values) if qualified else None,
+        "CONFIRMED" if qualified else "PARTIAL",
+        "FRESH" if all(value.freshness == "FRESH" for value in values) else "STALE",
+        None, tuple(value.selected for value in values if value.selected is not None),
+    )
 
 
 class DailySupplyService:
@@ -85,8 +116,7 @@ class DailySupplyService:
             carryover = None
         sales = self.current_sales.read_all(platform_name=MAYI_HUATUAN_PLATFORM, now=now,
                                            expected_cadence=self.expected_cadence)
-        commitment = next((state for state in sales.groups if
-            state.scope.platform_product_name == variety and state.scope.grade == grade), None)
+        commitment = _group_commitment(sales, self.master_data.snapshot(), (variety, grade, unit))
         # A qualified, explicitly empty whole-platform observation can prove 0.
         # An absent variety in a non-empty result is not silently interpreted as 0.
         if commitment is None and sales.total.quality == "CONFIRMED" and sales.total.quantity == 0:

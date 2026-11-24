@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import hashlib
 import json
+import re
 from zoneinfo import ZoneInfo
 
 from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM, MayiHuatuanOrderReadOnlyAdapter
@@ -28,7 +29,7 @@ from app.services.notification_outbox import NotificationOutboxService
 from app.services.operational_time import OperationalTimeService
 from app.services.order_observation import (
     OrderObservationBatchInput, OrderObservationImporter, OrderObservationInput,
-    normalize_order_observation_batch, order_batch_content_sha256,
+    normalize_order_observation_batch, order_batch_content_sha256, zero_refund_items_from_metadata,
 )
 from app.services.order_scan_automation import FullMarketScanOrderDispatchHandler, OrderScanHandler
 
@@ -67,12 +68,15 @@ class DailyClosingService:
         """Explicit local composition setup; keep the Closing pair atomic and reject legacy jobs."""
         from app.services.current_sales_recovery import current_sales_recovery_jobs
         current_jobs = current_sales_recovery_jobs(enabled=True)
-        expected = {job.job_id: job for job in (*current_jobs, *closing_jobs())}
+        from app.services.uia_listing_runtime import uia_listing_jobs
+        expected = {job.job_id: job for job in (*current_jobs, *closing_jobs(), *uia_listing_jobs())}
         actual = {job.job_id: job for job in self.automation.list_jobs()}
-        if set(actual) - set(expected) or any(job.job_id not in actual for job in current_jobs):
+        if (any(job.job_id not in expected and job.enabled for job in actual.values())
+                or any(job.job_id not in actual for job in current_jobs)):
             raise ValueError("Closing setup requires the isolated current-sales composition; legacy jobs are not allowed")
         for job_id in actual:
-            self.automation.validate_job_static_identity(expected[job_id])
+            if job_id in expected:
+                self.automation.validate_job_static_identity(expected[job_id])
         with closing(self.runtime.connect_write()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             for job in closing_jobs():
@@ -308,11 +312,14 @@ class DailyClosingService:
                 )
                 try:
                     handler(run, context)
-                except Exception:
+                except Exception as exc:
                     # A lost ACK/response after commit must recover the imported batch, never rescan.
                     with closing(self.runtime.connect_read()) as connection:
                         if not connection.execute("SELECT 1 FROM order_observation_batches WHERE observation_batch_id=?", (batch_id,)).fetchone():
-                            return AutomationRunOutcome(AutomationRunStatus.FAILED, error_code="CLOSING_READ_FAILED")
+                            code = getattr(exc, "code", "")
+                            reason = code if isinstance(code, str) and re.fullmatch(r"(?:WINDOWS_UIA|UIA)_[A-Z_]{1,80}", code) else ""
+                            return AutomationRunOutcome(AutomationRunStatus.FAILED, error_code="CLOSING_READ_FAILED",
+                                                        error_message=reason)
             try:
                 evidence = self.qualified_batch(batch_id, target=target)
             except (ValueError, TypeError, KeyError):
@@ -352,17 +359,19 @@ class DailyClosingService:
                 batch_id, stored["automation_run_id"], stored["platform_name"], target, "CLOSED",
                 stored["capability_result"], metadata["source_batch_status"], datetime.fromisoformat(stored["scan_started_at"]),
                 datetime.fromisoformat(stored["scan_completed_at"]), bool(stored["scope_complete"]), bool(stored["end_marker_verified"]),
-                metadata["end_marker_kind"], metadata["page_count"], metadata["adapter_capabilities"], items))
+                metadata["end_marker_kind"], metadata["page_count"], metadata["adapter_capabilities"], items,
+                zero_refund_items=zero_refund_items_from_metadata(metadata)))
             if batch.capability_result != "SUCCEEDED" or not batch.adapter_capabilities["supports_historical_trade_day"] or metadata["source_row_count"] != len(items) or order_batch_content_sha256(batch) != stored["content_sha256"]:
                 raise ValueError("Closing source hash/capability mismatch")
             time_service = OperationalTimeService(policies=self.automation.load_operational_time_policies(connection=connection))
-            if any(time_service.classify(item.order_created_at).platform_trade_date != target for item in items) or time_service.classify(batch.scan_started_at).platform_trade_date <= target:
+            if any(time_service.classify(item.order_created_at).platform_trade_date != target for item in items + batch.zero_refund_items) or time_service.classify(batch.scan_started_at).platform_trade_date <= target:
                 raise ValueError("Closing source dates are invalid")
             return {"observation_batch_id": batch_id, "content_sha256": stored["content_sha256"],
-                    "observed_at": stored["scan_completed_at"], "order_count": len(items),
+                    "observed_at": stored["scan_completed_at"], "order_count": len(items) + len(batch.zero_refund_items),
+                    "zero_refund_count": len(batch.zero_refund_items),
                     "quantity": sum(item.order_qty for item in items),
                     "transaction_amount": str(sum((item.order_transaction_amount for item in items), Decimal(0))),
-                    "purchase_sequence_missing": sum(item.purchase_sequence is None for item in items)}
+                    "purchase_sequence_missing": sum(item.purchase_sequence is None for item in items + batch.zero_refund_items)}
 
     def _lock(self, context, parent, payload, evidence, *, now):
         target = date.fromisoformat(payload["target_trade_date"])
@@ -400,13 +409,18 @@ class DailyClosingService:
         reviews = tuple(review for review in self.runtime.list_review_tasks(status=ReviewTaskStatus.PENDING)
                         if review.review_type == REVIEW_TYPE and review.trade_date == target)
         snapshot = None
+        zero_refunds = ()
         source_error = ""
         if history:
             try:
                 self.qualified_batch(history[0]["observation_batch_id"], target=target)
                 snapshot = OperationalSummaryRepository(self.runtime).get_order_snapshot(history[0]["observation_batch_id"])
+                with closing(self.runtime.connect_read()) as connection:
+                    metadata = json.loads(connection.execute("SELECT requested_range_json FROM order_observation_batches WHERE observation_batch_id=?",
+                                          (history[0]["observation_batch_id"],)).fetchone()[0])
+                zero_refunds = zero_refund_items_from_metadata(metadata)
             except (ValueError, TypeError, KeyError):
                 source_error = "历史来源当前无法通过校验，请管理员维护；不自动重扫。"
         return {"target": target, "history": history, "runs": runs, "active": active, "reviews": reviews,
-                "snapshot": snapshot, "source_error": source_error, "host_paused": self.host_paused(),
+                "snapshot": snapshot, "zero_refund_items": zero_refunds, "source_error": source_error, "host_paused": self.host_paused(),
                 "auto_enabled": self.automation.get_job(CLOSING_JOB_ID).enabled}

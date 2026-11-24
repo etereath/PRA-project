@@ -1317,10 +1317,21 @@ def _stored_listing_identities_match_source(
         stored_sku = str(item["internal_sku"] or "").strip() or None
         if (
             stored_sku != identity.internal_sku
-            or str(item["mapping_status"]) != identity.mapping_status.value
+            or not _source_mapping_status_matches(str(item["mapping_status"]), identity)
         ):
             return False
     return True
+
+
+def _source_mapping_status_matches(status: str, identity: ListingObservationSourceIdentity) -> bool:
+    # v5 freezes SKU/candidate identity, but cannot express DISABLED. Its null
+    # SKU is encoded as AMBIGUOUS/UNMAPPED. The authority-bound resolver may
+    # retain the stricter DISABLED fact; it still must match the frozen SKU and
+    # candidate set below, and must never turn a blocked source into VERIFIED.
+    return status == identity.mapping_status.value or (
+        status == "DISABLED" and identity.internal_sku is None
+        and identity.mapping_status.value in {"AMBIGUOUS", "UNMAPPED"}
+    )
 
 
 def _listing_snapshot_observation_bundle(
@@ -1444,8 +1455,7 @@ def _validate_resolved_listing_identities(
             )
         )
         if (
-            str(resolved["mapping_status"])
-            != identity.mapping_status.value
+            not _source_mapping_status_matches(str(resolved["mapping_status"]), identity)
             or resolved_sku != identity.internal_sku
             or resolved_candidates != identity.candidate_internal_skus
         ):

@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable, Mapping
@@ -74,6 +74,7 @@ class OrderObservationBatchInput:
     items: tuple[OrderObservationInput, ...] = ()
     error_code: str = ""
     error_message: str = ""
+    zero_refund_items: tuple[OrderObservationInput, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +140,9 @@ class OrderObservationImporter:
         claim: AutomationRunClaim,
     ) -> OrderObservationImportResult:
         normalized = normalize_order_observation_batch(batch)
+        for item in normalized.zero_refund_items:
+            if self.operational_time.classify(item.order_created_at).platform_trade_date != normalized.requested_platform_trade_date:
+                raise OrderObservationError("zero refund timestamp belongs to another trade date")
         raw_items = canonical_order_items(normalized)
         content_sha256 = order_batch_content_sha256(normalized, raw_items)
 
@@ -203,6 +207,9 @@ class OrderObservationImporter:
                         "accepted_mapping_version": (
                             mappings.mapping_version if raw_items else ""
                         ),
+                        **({"zero_refund_items": zero_refund_items_payload(normalized),
+                            "zero_refund_count": len(normalized.zero_refund_items)}
+                           if normalized.zero_refund_items else {}),
                     }
                 )
                 connection.execute(
@@ -586,7 +593,7 @@ def normalize_order_observation_batch(
         scope_complete=batch.scope_complete,
         end_marker_verified=batch.end_marker_verified,
         end_marker_kind=batch.end_marker_kind,
-        items=batch.items,
+        items=batch.items + batch.zero_refund_items,
     )
     normalized_items = tuple(
         _normalize_order_input(
@@ -597,6 +604,13 @@ def normalize_order_observation_batch(
         )
         for item in batch.items
     )
+    normalized_refunds = tuple(
+        _normalize_order_input(item, requested_trade_date=batch.requested_platform_trade_date,
+                               scan_started_at=started, scan_completed_at=completed, zero_refund=True)
+        for item in batch.zero_refund_items
+    )
+    if len(normalized_items) + len(normalized_refunds) > 2000:
+        raise OrderObservationError("order source exceeds the row limit")
     error_code = str(batch.error_code or "").strip().upper()
     error_message = _safe_error_message(batch.error_message)
     if capability == "SUCCEEDED" and status == "ACCEPTED":
@@ -622,6 +636,7 @@ def normalize_order_observation_batch(
         page_count=int(batch.page_count),
         adapter_capabilities=capabilities,
         items=normalized_items,
+        zero_refund_items=normalized_refunds,
         error_code=error_code,
         error_message=error_message,
     )
@@ -680,6 +695,36 @@ def order_identity_fingerprint(
         "grade": normalize_mapping_text(grade),
     }
     return _sha256_payload(payload)
+
+
+def zero_refund_items_payload(batch: OrderObservationBatchInput) -> list[dict[str, Any]]:
+    """Keep non-trading refund facts in the existing hash-bound source JSON."""
+    records = canonical_order_items(replace(batch, items=batch.zero_refund_items, zero_refund_items=()))
+    return [{"source_status": "REFUNDED", "order_created_at": _datetime_text(row["order_created_at"]),
+             "platform_product_name": row["platform_product_name"], "grade": row["grade"],
+             "order_qty": row["order_qty"], "order_transaction_amount": _decimal_text(row["order_transaction_amount"]),
+             "observed_at": _datetime_text(row["observed_at"]),
+             **({"purchase_sequence": row["purchase_sequence"]} if row.get("purchase_sequence") is not None else {})}
+            for row in records]
+
+
+def zero_refund_items_from_metadata(metadata: Mapping[str, Any]) -> tuple[OrderObservationInput, ...]:
+    rows = metadata.get("zero_refund_items", [])
+    if not isinstance(rows, list) or len(rows) > 2000:
+        raise OrderObservationError("invalid zero refund source records")
+    count = metadata.get("zero_refund_count", 0)
+    if type(count) is not int or count != len(rows):
+        raise OrderObservationError("zero refund count does not match")
+    allowed = {"source_status", "order_created_at", "platform_product_name", "grade", "order_qty",
+               "order_transaction_amount", "observed_at", "purchase_sequence"}
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - allowed or row.get("source_status") != "REFUNDED":
+            raise OrderObservationError("invalid zero refund source fields")
+        result.append(OrderObservationInput(_datetime(row["order_created_at"]), row["platform_product_name"],
+                      row["grade"], row["order_qty"], Decimal(row["order_transaction_amount"]),
+                      _datetime(row["observed_at"]), row.get("purchase_sequence")))
+    return tuple(result)
 
 
 def raw_observation_sha256(
@@ -761,6 +806,8 @@ def order_batch_content_sha256(
         "error_code": batch.error_code,
         "error_message": batch.error_message,
     }
+    if batch.zero_refund_items:
+        payload["zero_refund_items"] = zero_refund_items_payload(batch)
     return _sha256_payload(payload)
 
 
@@ -770,6 +817,7 @@ def _normalize_order_input(
     requested_trade_date: date,
     scan_started_at: datetime,
     scan_completed_at: datetime,
+    zero_refund: bool = False,
 ) -> OrderObservationInput:
     product_name = str(item.platform_product_name or "").strip()
     grade = str(item.grade or "").strip()
@@ -783,9 +831,11 @@ def _normalize_order_input(
         raise OrderObservationError(
             "item observed_at must be within its scan interval"
         )
-    if isinstance(item.order_qty, bool) or int(item.order_qty) <= 0:
+    if not zero_refund and (isinstance(item.order_qty, bool) or int(item.order_qty) <= 0):
         raise OrderObservationError("order_qty must be a positive integer")
     amount = _decimal(item.order_transaction_amount)
+    if zero_refund and (type(item.order_qty) is not int or item.order_qty != 0 or amount != 0):
+        raise OrderObservationError("zero refund requires exact zero quantity and amount")
     if item.purchase_sequence is not None and (type(item.purchase_sequence) is not int or not 0 < item.purchase_sequence < 2**63):
         raise OrderObservationError("purchase_sequence must be a positive integer or missing")
     return OrderObservationInput(
@@ -883,6 +933,7 @@ def _result_from_database(
         ),
         error_code=str(batch_row["error_code"]),
         error_message=str(batch_row["error_message"]),
+        zero_refund_items=zero_refund_items_from_metadata(requested_range),
     )
     return _result_from_values(
         batch,

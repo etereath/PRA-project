@@ -80,6 +80,65 @@ def _inventory(runtime):
         return {name: tuple(tuple(row) for row in connection.execute(f'SELECT * FROM "{name}"')) for name in names}
 
 
+@pytest.mark.parametrize("variant", ["stable", "same", "alias", "late", "unit"])
+def test_canonical_supply_grade_uses_only_confirmed_whole_range_sku(supply_web, tmp_path, monkeypatch, variant):
+    from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
+    from app.services import master_data_management
+    from app.services.runtime_master_data import RuntimeMasterDataProvider
+    from tests import test_runtime_master_data as master_fixture
+
+    app, container, runtime, cookie = supply_web
+    initial = app.daily_supply.current_sales.read_all(
+        platform_name=MAYI_HUATUAN_PLATFORM, now=NOW, expected_cadence=timedelta(minutes=15))
+    start = initial.total.selected.coverage_started_at
+    monkeypatch.setattr(master_fixture, "PLATFORM", MAYI_HUATUAN_PLATFORM)
+    cutover_time = start + timedelta(seconds=1) if variant == "late" else start - timedelta(hours=1)
+    monkeypatch.setattr(master_data_management, "utc_text", lambda: cutover_time.isoformat())
+    source_dir = tmp_path / "formal-master"
+    source_dir.mkdir()
+    products, mappings = master_fixture._sources(source_dir)
+    canonical_grade = GROUP[1] if variant == "same" else "A"
+    for path, changes in ((products, {"product_name": GROUP[0], "grade": canonical_grade, "unit": "枝" if variant == "unit" else "扎"}),
+                          (mappings, {"platform_product_name": GROUP[0]})):
+        workbook = load_workbook(path)
+        sheet = workbook.active
+        headers = [cell.value for cell in sheet[1]]
+        for field, value in changes.items():
+            sheet.cell(2, headers.index(field) + 1, value)
+        if path == mappings and variant == "alias":
+            row = [cell.value for cell in sheet[2]]
+            for field, value in {"mapping_id": "MAP-ALIAS", "platform_product_id": "platform-product-alias",
+                                 "platform_product_name": "合成玫瑰乙", "grade": "B级"}.items():
+                row[headers.index(field)] = value
+            sheet.append(row)
+        workbook.save(path)
+        workbook.close()
+    service, _, imported = master_fixture._import_candidate(runtime, products, mappings)
+    master_fixture._activate_candidate(service, imported, products, mappings)
+    app.daily_supply.master_data = RuntimeMasterDataProvider(runtime, configured_account_id=master_fixture.ACCOUNT)
+    principal = container.sessions.get(cookie).principal
+    unit = "枝" if variant == "unit" else "扎"
+    group = dict(fact_date=DAY, variety=GROUP[0], grade=canonical_grade, unit=unit)
+    inventory = _inventory(runtime)
+    for stage, quantity in (("PRODUCTION_FORECAST", 120), ("CARRYOVER_CONFIRMED", 40)):
+        app.daily_supply.revise(principal, **group, stage=stage, quantity=quantity,
+                               expected_previous_id=None, reason="合成正式分组验收",
+                               idempotency_key=stage, carryover_confirmed=True)
+    view = app.daily_supply.view(**group)
+    if variant in {"stable", "same"}:
+        assert view["reference_quantity"] == 140
+        assert view["commitment"].scope.grade == "a级"
+        assert view["commitment"].selected.source_ref
+    elif variant == "alias":
+        assert view["reference_quantity"] == 139
+        assert view["commitment"].selected is None
+        assert len(view["commitment"].evidence) == 2
+    else:
+        assert view["reference_quantity"] is None
+        assert view["commitment"] is None
+    assert _inventory(runtime) == inventory
+
+
 def test_authenticated_supply_journey_uses_real_f1_and_keeps_inventory(supply_web):
     app, container, runtime, cookie = supply_web
     inventory = _inventory(runtime)

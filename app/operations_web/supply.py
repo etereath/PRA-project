@@ -40,8 +40,8 @@ def render_supply(model, *, groups, csrf_token, receipt=""):
     if commitment:
         content.append(f'<p>当前销量：{commitment.quantity if commitment.quantity is not None else "未知"}；'
                        f'{html(commitment.quality)} / {html(commitment.freshness)}</p>')
-        if commitment.selected:
-            evidence = commitment.selected
+        sources = (commitment.selected,) if commitment.selected else commitment.evidence
+        for evidence in sources:
             content.append(f'<p>来源：{html(current_sales_provider_label(evidence.provider))}；凭据 {html(evidence.source_ref)}；观测截至 {html(evidence.observed_through.isoformat())}</p>')
     content.extend(f'<p>{html(problem)}</p>' for problem in model["problems"])
     content.append('<p>仅提供品种等级经营参考，不分摊到 SKU，不改写实物库存。</p></section>')

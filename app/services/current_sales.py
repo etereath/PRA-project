@@ -26,9 +26,10 @@ from app.services.order_observation import (
     OrderObservationInput,
     normalize_order_observation_batch,
     order_batch_content_sha256,
+    zero_refund_items_from_metadata,
 )
 from app.services.product_mapping import CompiledProductMappings, normalize_mapping_text
-from app.services.current_sales_observation import SALES_OBSERVATION_EVENT, qualify_sales_event
+from app.services.current_sales_observation import CURRENT_SALES_LIGHT_JOB_ID, SALES_OBSERVATION_EVENT, qualify_sales_event
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,7 +329,13 @@ class CurrentSalesQueryService:
                    ORDER BY scan_completed_at, observation_batch_id""",
                 (platform_name, scope.platform_trade_date.isoformat()),
             ).fetchall()
-            for stored in batches:
+            uia_mode = connection.execute(
+                "SELECT 1 FROM automation_jobs WHERE job_id=? AND job_type='ONLINE_PULSE'",
+                (CURRENT_SALES_LIGHT_JOB_ID,),
+            ).fetchone() is not None
+            # Installing the explicit UIA composition retires current-order
+            # authority; immutable orders remain available to Closing/history.
+            for stored in (() if uia_mode else batches):
                 ref = str(stored["observation_batch_id"])
                 try:
                     observation = _qualify_order_batch(
@@ -564,6 +571,7 @@ def _qualify_order_batch(
             page_count=metadata["page_count"],
             adapter_capabilities=metadata["adapter_capabilities"],
             items=items,
+            zero_refund_items=zero_refund_items_from_metadata(metadata),
         )
     )
     if (

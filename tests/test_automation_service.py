@@ -1319,6 +1319,32 @@ def test_disabled_regular_job_is_not_claimed_but_expired_run_is_recovered(
     assert recovered.reclaimed is True
 
 
+@pytest.mark.parametrize("selected", [(), ("CURRENT",)])
+def test_scoped_service_never_recovers_or_schedules_legacy_runs(repository, selected):
+    from dataclasses import replace
+
+    now = datetime(2026, 7, 29, 2, 0, tzinfo=timezone.utc)
+    legacy = _store_job(repository, _job(job_id="LEGACY", job_type=ONLINE_PULSE), now=now)
+    pending = _ensure_run(repository, legacy, scheduled_for=now)
+    claimed = repository.claim_run(run_id=pending.run_id, owner_token="old-host", now=now, lease_seconds=10)
+    assert claimed is not None
+    repository.upsert_job(replace(legacy, enabled=False), now=now)
+    _store_job(repository, _job(job_id="CURRENT", job_type=ONLINE_PULSE), now=now)
+    before = repository.get_run(pending.run_id)
+    events = repository.list_events(pending.run_id)
+    calls = []
+    def handler(run, context):
+        calls.append(run.job_id)
+        return AutomationRunOutcome(status=AutomationRunStatus.SUCCESS)
+    cycle = AutomationService(repository, handlers={ONLINE_PULSE: handler},
+                              allowed_job_ids=selected, clock=lambda: now + timedelta(seconds=11)).run_cycle()
+    assert not cycle.errors
+    assert calls == (["CURRENT"] if selected else [])
+    assert repository.get_run(pending.run_id) == before
+    assert repository.list_events(pending.run_id) == events
+    assert len(repository.list_runs()) == (2 if selected else 1)
+
+
 def test_run_claim_is_single_owner_until_lease_expires(
     repository: AutomationRepository,
 ) -> None:

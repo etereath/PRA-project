@@ -25,6 +25,7 @@ from app.services.product_mapping import normalize_mapping_text
 
 
 CURRENT_SALES_ORDER_JOB_ID = "AUTOMATION-CURRENT-SALES-ORDER"
+CURRENT_SALES_LIGHT_JOB_ID = "AUTOMATION-UIA-LIGHT-SCAN-10M"
 SALES_OBSERVATION_EVENT = "CURRENT_TRADE_DAY_SALES_ACCEPTED"
 QUALIFIED_SALES_DATE_BASES = frozenset(
     {"EXPLICIT_PAGE_DATE", "VERIFIED_CUTOFF_RESET", "OWNER_CONFIRMED_SALES_DAY"}
@@ -92,8 +93,10 @@ def _normalize(capture, run, time_service, received_at):
     ):
         raise ValueError("sales observation crossed trade date or time policy")
     if (
-        run["job_id"] != CURRENT_SALES_ORDER_JOB_ID
-        or run["job_type"] != "ORDER_SCAN"
+        (run["job_id"], run["job_type"]) not in {
+            (CURRENT_SALES_ORDER_JOB_ID, "ORDER_SCAN"),
+            (CURRENT_SALES_LIGHT_JOB_ID, "ONLINE_PULSE"),
+        }
         or run["platform_name"] != MAYI_HUATUAN_PLATFORM
         or run["platform_trade_date"] != day.isoformat()
     ):
@@ -181,7 +184,7 @@ def qualify_sales_event(connection, stored, *, time_service):
     if normalized != observation or _digest(normalized) != payload["content_sha256"]:
         raise ValueError("sales observation content mismatch")
     if (
-        read_order_scan_target_trade_date(connection, run["run_id"])
+        _sales_target(connection, run)
         != capture.platform_trade_date
     ):
         raise ValueError("sales observation target binding mismatch")
@@ -203,7 +206,7 @@ def import_current_sales_capture(runtime, capture, *, claim, now):
         )
         observation = _normalize(capture, run, time_service, now)
         if (
-            read_order_scan_target_trade_date(connection, run["run_id"])
+            _sales_target(connection, run)
             != capture.platform_trade_date
         ):
             raise ValueError("sales observation target binding mismatch")
@@ -228,3 +231,9 @@ def import_current_sales_capture(runtime, capture, *, claim, now):
             created_at=_utc(now),
         )
         return digest
+
+
+def _sales_target(connection, run):
+    if (run["job_id"], run["job_type"]) == (CURRENT_SALES_LIGHT_JOB_ID, "ONLINE_PULSE"):
+        return date.fromisoformat(run["platform_trade_date"])
+    return read_order_scan_target_trade_date(connection, run["run_id"])

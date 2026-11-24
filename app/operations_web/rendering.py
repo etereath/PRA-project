@@ -20,7 +20,7 @@ def html(value: object) -> str:
 def current_sales_provider_label(provider: str | None) -> str:
     return {
         "CURRENT_DAY_ORDERS": "完整订单页",
-        "CURRENT_TRADE_DAY_SALES": "明日备货累计观察",
+        "CURRENT_TRADE_DAY_SALES": "平台累计销量观察",
     }.get(provider, "来源未确认")
 
 

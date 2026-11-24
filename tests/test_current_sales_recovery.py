@@ -23,6 +23,10 @@ from app.operations_web.composition import (
 from app.repositories.automation_repository import AutomationRepository
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services.current_sales import select_current_sales
+from app.services.current_sales_observation import (
+    CurrentTradeDaySalesCapture,
+    CurrentTradeDaySalesRow,
+)
 from app.services.current_sales_recovery import (
     ConfirmedCalibrationFailure,
     CurrentSalesRecoveryService,
@@ -56,6 +60,25 @@ class Reader:
             raise self.failure
         return self.capture
 
+    def read_current_trade_day_sales_read_only(self, request):
+        assert request.execution_mode == "READ_ONLY"
+        self.calls += 1
+        if self.failure:
+            raise self.failure
+        totals = {}
+        for row in self.capture.rows:
+            key = (row.platform_product_name, row.grade)
+            totals[key] = totals.get(key, 0) + row.order_qty
+        return CurrentTradeDaySalesCapture(
+            self.capture.selected_platform_trade_date,
+            self.capture.scan_started_at,
+            self.capture.scan_completed_at,
+            tuple(CurrentTradeDaySalesRow(name, grade, qty)
+                  for (name, grade), qty in totals.items()),
+            "扎", True, "NO_MORE" if totals else "TRUSTED_EMPTY",
+            "EXPLICIT_PAGE_DATE", "a" * 64, "b" * 64,
+        )
+
 
 def _runtime(tmp_path, *, enabled=True):
     runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
@@ -81,6 +104,31 @@ def _business_rows(runtime):
             )
             for name in names
         }
+
+
+@pytest.mark.parametrize("cumulative_method", [False, True])
+def test_intraday_missing_cumulative_never_opens_order_management(
+    tmp_path, cumulative_method
+):
+    runtime, repo, service = _runtime(tmp_path)
+
+    class OrderOnlyReader:
+        order_calls = 0
+
+        def read_orders_read_only(self, request):
+            self.order_calls += 1
+            raise AssertionError("order management is reserved for Closing")
+
+    reader = OrderOnlyReader()
+    if cumulative_method:
+        reader.read_current_trade_day_sales_read_only = lambda request: None
+    service.run_cycle(reader=reader, mappings_provider=_mappings, clock=lambda: NOW)
+    assert reader.order_calls == 0
+    assert service.current(now=NOW).quantity is None
+    assert any(run.error_code == "CURRENT_SALES_CUMULATIVE_UNAVAILABLE"
+               for run in repo.list_runs())
+    with closing(runtime.connect_read()) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM order_observation_batches").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("paused", [False, True])

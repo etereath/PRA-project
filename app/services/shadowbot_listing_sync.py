@@ -215,6 +215,7 @@ def import_listing_sync_result(
     source_result_path: str,
     automation_claim: AutomationRunClaim | None = None,
     failure_injector: Callable[[str], None] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
     """Atomically accept a v5 snapshot and project all derived runtime facts."""
 
@@ -254,7 +255,7 @@ def import_listing_sync_result(
     connection = repository.connect_write()
     try:
         connection.execute("BEGIN IMMEDIATE")
-        now = datetime.now(UTC)
+        now = (clock or (lambda: datetime.now(UTC)))()
         now_text = now.isoformat()
         batch = connection.execute(
             """

@@ -26,6 +26,7 @@ from tests.test_mayi_huatuan_uia import (
     _card,
     _header,
     _read_request,
+    _native_snapshot,
 )
 from app.services.current_sales_observation import (
     CurrentTradeDaySalesCapture,
@@ -128,6 +129,10 @@ class Control:
         elif self.Name == "确认":
             self.sdk.page = "orders"
             self.sdk.selected = date(*self.sdk.picker)
+        elif self.sdk.page == "picker" and self.Name == "取消":
+            self.sdk.page = "orders"
+        elif self.sdk.page == "picker" and self.Name[-1:] in ("年", "月", "日") and self.Name[:-1].isdigit():
+            self.sdk.picker[("年", "月", "日").index(self.Name[-1])] = int(self.Name[:-1])
 
 
 class Desktop:
@@ -178,7 +183,8 @@ class Desktop:
             ]
             if self.scrolled:
                 tokens += _card("90002", 1, "4") + ["没有更多了"]
-        content = [Control(self, token) for token in tokens]
+        content = [Control(self, token, rect=(180, 150, 500, 190)) if token == "订单号搜索"
+                   else Control(self, token) for token in tokens]
         if self.page == "orders" and not self.login:
             edit = Control(self, "", "EditControl", rect=(180, 150, 500, 190))
             edit.value = self.search_query
@@ -209,6 +215,7 @@ class Desktop:
         if self.page == "picker":
             children += [
                 Control(self, "选择器", rect=(150, 390, 300, 410)),
+                Control(self, "取消", rect=(250, 610, 350, 650)),
                 Control(self, "确认", rect=(400, 610, 500, 650)),
             ]
             for column, (number, suffix, width) in enumerate(
@@ -244,7 +251,7 @@ class Desktop:
             self.frozen_index = min(self.frozen_index + 1, len(self.frozen_views) - 1)
         else:
             assert self.page == "orders" and 220 < self.pointer[1] < 1050
-            self.scrolled = True
+            self.scrolled = delta < 0
 
     def reader(self):
         port = WindowsOrderUiaPort(
@@ -338,10 +345,74 @@ def test_public_port_reopens_orders_selects_actual_date_and_qualifies_empty():
         "订单管理",
         "选择日期",
         "wheel",
-        "wheel",
+        "04日",
         "确认",
+        "wheel",
+        "wheel",
     ]
     assert sdk.refreshes > 2 * len(sdk.actions)
+
+
+def test_next_read_dismisses_leftover_picker_before_selecting_and_verifying_date():
+    sdk = Desktop()
+    sdk.page = "picker"
+    capture = sdk.reader().read_orders_read_only(_read_request())
+    assert capture.selected_platform_trade_date == date(2026, 10, 4)
+    assert sdk.actions.index("取消") < sdk.actions.index("首页") < sdk.actions.index("04日")
+    assert sdk.actions.count("确认") == 1
+
+
+def test_picker_tap_accepts_date_that_only_updates_on_confirm(monkeypatch):
+    sdk = Desktop()
+    sdk.picker[2] = 5
+    tap = Control.Click
+    pending = []
+    def click(control, **kwargs):
+        if sdk.page == "picker" and control.Name == "04日":
+            pending.append(4)
+            return
+        if control.Name == "确认" and pending:
+            sdk.picker[2] = pending[-1]
+        tap(control, **kwargs)
+    monkeypatch.setattr(Control, "Click", click)
+    capture = sdk.reader().read_orders_read_only(_read_request())
+    assert pending == [4] and capture.selected_platform_trade_date == date(2026, 10, 4)
+
+
+def test_stale_current_date_reenters_once_and_reads_requested_date(monkeypatch):
+    sdk = Desktop()
+    target = date(2026, 10, 4)
+    sdk.selected = date(2026, 10, 2)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, clock=lambda: NOW.replace(day=4, hour=1),
+                               sleeper=sdk.wait)
+    def reenter():
+        sdk.actions.append("重新进入")
+        sdk.page, sdk.selected = "home", target
+    monkeypatch.setattr(port, "_reenter_miniapp", reenter)
+    port.open_order_date_read_only(target)
+    assert sdk.actions.count("重新进入") == 1 and sdk.actions.count("订单管理") == 2
+    assert port._source_context["selected_date"] == target.isoformat()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_wechat_native_menu_requires_three_aligned_capsule_icons(valid):
+    from app.adapters.mayi_huatuan_windows_uia import _Node
+    sdk = Desktop()
+    def node(depth, kind, rect, name=""):
+        return _Node(Control(sdk, name, kind, rect), depth, name, kind, rect, True)
+    nodes = [node(0, "WindowControl", (0, 0, 720, 1325)),
+             node(12, "TextControl", (180, 640, 540, 675), "松开使用 蚂蚁花团供应商 打开"),
+             node(9, "GroupControl", (490, 43, 700, 98))]
+    for left in (490, 560, 630):
+        nodes.append(node(10, "GroupControl", (left, 43, left + 70, 98)))
+        nodes.append(node(11, "ImageControl", (left, 33, left + 70, 108)))
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None)
+    if valid:
+        assert port._capsule_menu(nodes) is nodes[4].control
+    else:
+        with pytest.raises(UiaReadError, match="WINDOWS_UIA_MINIAPP_MENU_UNAVAILABLE"):
+            port._capsule_menu(nodes[:-1])
+    assert not sdk.actions
 
 
 def test_public_port_scrolls_with_overlap_and_complete_totals():
@@ -437,6 +508,27 @@ def test_locked_desktop_stops_before_any_window_read_or_input():
     assert sdk.refreshes == 0 and not sdk.actions
 
 
+@pytest.mark.parametrize("available", [False, True])
+def test_scheduler_window_switch_requires_observed_foreground(monkeypatch, available):
+    sdk = Desktop()
+    foreground = 202
+    def switch(window, **kwargs):
+        sdk.actions.append("switch")
+    def wait(_):
+        nonlocal foreground
+        if available:
+            foreground = 101
+    monkeypatch.setattr(Control, "SwitchToThisWindow", switch, raising=False)
+    monkeypatch.setattr(sdk, "GetForegroundWindow", lambda: foreground)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, sleeper=wait)
+    if available:
+        port._activate()
+    else:
+        with pytest.raises(UiaReadError, match="WINDOWS_UIA_ACTIVATION_FAILED"):
+            port._activate()
+    assert sdk.actions == ["activate", "switch"]
+
+
 def test_focus_changed_before_input_stops_without_clicking_another_app():
     sdk = Desktop()
     sdk.GetForegroundWindow = lambda: 0
@@ -477,6 +569,86 @@ def test_only_navigation_stale_elements_trigger_bounded_whole_tree_retry(
         with pytest.raises(Exception):
             port.observe_order_page()
         assert len(calls) == min(stale_count, 3)
+
+
+@pytest.mark.parametrize("variant", ["hidden_label", "nested_button"])
+def test_native_frozen_entry_ignores_hidden_labels_and_selects_unique_button(variant):
+    sdk = Desktop()
+    sdk.now, sdk.frozen_quantity = FROZEN_NOW, "2"
+    original = sdk.GetRootControl
+
+    def root():
+        sdk.wait(0.01)
+        value = original()
+        if sdk.page == "home":
+            document = value.GetChildren()[0].GetChildren()[0]
+            label = Control(sdk, "明日备货")
+            if variant == "hidden_label":
+                label.IsOffscreen = True
+                document.children.append(label)
+            else:
+                document.children.append(Control(sdk, "明日备货", "ButtonControl", children=[label]))
+        return value
+
+    sdk.GetRootControl = root
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=sdk.wait)
+    reader = MayiHuatuanCurrentSalesUiaReader(port, clock=lambda: sdk.now, monotonic=lambda: sdk.elapsed, sleeper=sdk.wait)
+    result = reader.read_current_trade_day_sales_read_only(_read_request())
+    assert result.end_marker == "NO_MORE" and sdk.page == "home"
+    assert sdk.actions.count("明日备货") == 1
+
+
+def test_native_frozen_entry_rejects_two_visible_buttons_before_click():
+    sdk = Desktop()
+    sdk.now = FROZEN_NOW
+    original = sdk.GetRootControl
+    def root():
+        value = original()
+        document = value.GetChildren()[0].GetChildren()[0]
+        document.children.extend([Control(sdk, "明日备货", "ButtonControl"),
+                                  Control(sdk, "明日备货", "ButtonControl")])
+        return value
+    sdk.GetRootControl = root
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=sdk.wait)
+    port.open_home_read_only()
+    with pytest.raises(UiaReadError):
+        port.open_frozen_sales_read_only()
+    assert "明日备货" not in sdk.actions
+
+
+def sleeping_deadline_worker(connection, request, seconds, uri_file, credential_config=None, absolute_deadline=None):
+    import time
+    time.sleep(5)
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_native_absolute_deadline_blocks_spawn_or_cancels_owned_child(resumed):
+    from datetime import timedelta
+    import multiprocessing
+    base = FROZEN_NOW
+    calls = []
+    def clock():
+        calls.append(True)
+        return base if resumed and len(calls) == 1 else base + timedelta(hours=3)
+    before = {p.pid for p in multiprocessing.active_children()}
+    reader = WindowsMayiHuatuanOrderReader(worker_target=sleeping_deadline_worker,
+                absolute_deadline=base + timedelta(minutes=1), clock=clock)
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_STOP_DEADLINE$"):
+        reader.read_orders_read_only(_read_request())
+    assert len(calls) == (2 if resumed else 1)
+    assert {p.pid for p in multiprocessing.active_children()} == before
+
+
+def test_native_child_deadline_precedes_desktop_and_sdk_access(monkeypatch):
+    from app.adapters import mayi_huatuan_windows_uia as native
+    messages = []
+    connection = SimpleNamespace(send=lambda value: messages.append(value), close=lambda: None)
+    monkeypatch.setattr(native, "uia_utc_now", lambda: FROZEN_NOW)
+    def forbidden():
+        raise AssertionError("desktop must not be touched after deadline")
+    monkeypatch.setattr(native, "require_interactive_desktop", forbidden)
+    native._read_worker(connection, _read_request(), 55, None, absolute_deadline=FROZEN_NOW)
+    assert messages == [("error", "WINDOWS_UIA_STOP_DEADLINE")]
 
 
 def known_error_worker(connection, request, seconds, uri_file):
@@ -564,6 +736,653 @@ def frozen_capture_worker(connection, request, seconds, uri_file):
 def order_takeover_worker(connection, request, seconds, uri_file):
     connection.send(("capture", None))
     connection.close()
+
+
+def product_worker(connection, request, seconds, uri_file, *, full=False):
+    from app.adapters.mayi_huatuan_uia import UiaProductList, UiaProductScan
+    started = NOW - timedelta(hours=3)  # Shanghai daytime, same requested day.
+    def page(name):
+        return UiaProductList(name, None, None, 0, (), "TRUSTED_EMPTY", started, started, "a" * 64)
+    connection.send(("capture", UiaProductScan(started, started, page("online" if full else "today"),
+                                             page("waiting" if full else "online"), full)))
+    connection.close()
+
+
+def full_product_worker(connection, request, seconds, uri_file):
+    product_worker(connection, request, seconds, uri_file, full=True)
+
+
+class ListingControl(Control):
+    def Click(self, **kwargs):
+        super().Click(**kwargs)
+        if self.Name == "商品管理":
+            self.sdk.page, self.sdk.listing_page = "listing", "online"
+            self.sdk.listing_loaded = False
+        elif self.Name in {"上架中", "待上架"}:
+            self.sdk.listing_page = "online" if self.Name == "上架中" else "waiting"
+            self.sdk.listing_loaded, self.sdk.listing_at_top = False, False
+
+
+class ListingDesktop(Desktop):
+    """Original END/HOME and tab route, with no OS input or real SDK."""
+
+    def __init__(self, *, empty=False):
+        super().__init__()
+        self.page, self.now = "home", NOW - timedelta(hours=8)
+        self.listing_page, self.listing_empty = "online", empty
+        self.listing_empty_marker = "暂无信息"
+        self.empty_pages, self.grade, self.quantity = set(), "B级", "7"
+        self.listing_loaded, self.listing_at_top = False, False
+        self.end_missing = self.home_missing = self.focus_after_end = False
+        self.initial_fields_loading = self.invalid_focus_name = False
+        self.stop_after_end = self.stopped = self.focus_lost = False
+
+    def GetRootControl(self):
+        from app.adapters.mayi_huatuan_uia import _tokens
+
+        if self.page != "listing":
+            root = super().GetRootControl()
+            if self.page == "home":
+                root.children[0].children.append(ListingControl(
+                    self, "商品管理", rect=(300, 1050, 370, 1070)))
+            return root
+        self.refreshes += 1
+        tokens = ["商品名称搜索", "上架中", "待上架", "筛选", "等级"]
+        if self.listing_empty or self.listing_page in self.empty_pages:
+            tokens.append(self.listing_empty_marker)
+        elif self.home_missing and self.listing_loaded and self.listing_at_top:
+            tokens.append("加载中")
+        else:
+            # Start from a retained middle/bottom position. END loads the list;
+            # HOME exposes the complete element tree for the one full read.
+            names = ("合成玫瑰甲", "合成玫瑰乙") if self.listing_loaded and self.listing_at_top else ("合成玫瑰乙",)
+            for name in names:
+                if self.invalid_focus_name:
+                    name = "下架"
+                values = _tokens(_native_snapshot(self.listing_page, name=name, grade=self.grade,
+                                                 qty=self.quantity, tail=False).tree)
+                body = values[values.index(self.grade):values.index("首页")]
+                if self.initial_fields_loading and not self.listing_loaded:
+                    body = body[:3] + ["价格暂缺", "下架" if self.listing_page == "online" else "上架"]
+                tokens += body
+            if self.listing_loaded:
+                tokens.append("没有更多了")
+        content = [ListingControl(self, token,
+                                  rect=(180, 150, 500, 190) if token == "商品名称搜索" else (180, 200, 500, 220))
+                   for token in tokens]
+        edit = ListingControl(self, "", "EditControl", rect=(180, 150, 500, 190))
+        edit.value = self.search_query
+        content.append(ListingControl(self, "", "EditControl", rect=(180, 150, 500, 190), children=[edit]))
+        frame = ListingControl(self, "Page-Frame", "DocumentControl", children=content)
+        window = ListingControl(self, "蚂蚁花团供应商", "WindowControl", rect=(100, 100, 700, 1100),
+                                children=[frame, ListingControl(self, "首页", rect=(200, 1050, 250, 1070)),
+                                          ListingControl(self, "商品管理", rect=(300, 1050, 370, 1070))])
+        return ListingControl(self, "desktop", "PaneControl", children=[window])
+
+    def SendKeys(self, key, **kwargs):
+        assert self.page == "listing" and key in {"{END}", "{HOME}"}
+        self.actions.append(key)
+        if key == "{END}":
+            self.listing_loaded = not self.end_missing
+            self.focus_lost = self.focus_after_end
+            self.stopped = self.stop_after_end
+        else:
+            self.listing_at_top = True
+
+    def GetForegroundWindow(self):
+        return 202 if self.focus_lost else 101
+
+    def port(self):
+        def desktop_check():
+            if self.stopped:
+                raise UiaReadError("WINDOWS_UIA_STOP_DEADLINE")
+        self.last_port = WindowsOrderUiaPort(self, desktop_check=desktop_check, clock=lambda: self.now, sleeper=self.wait)
+        return self.last_port
+
+    def listing_reader(self):
+        return MayiHuatuanCurrentSalesUiaReader(self.port(), clock=lambda: self.now, sleeper=self.wait,
+                                              monotonic=lambda: self.elapsed, poll_seconds=.5, max_seconds=20)
+
+
+@pytest.mark.parametrize("case", ["normal", "empty", "initial_fields_loading"])
+def test_native_listing_migrates_one_refresh_tab_switch_and_end_home(case):
+    empty = case == "empty"
+    sdk = ListingDesktop(empty=empty)
+    sdk.initial_fields_loading = case == "initial_fields_loading"
+    scan = sdk.listing_reader().read_listing_status_read_only(_read_request())
+    assert sdk.actions.count("商品管理") == 1 and "首页" not in sdk.actions
+    assert [action for action in sdk.actions if action in {"上架中", "待上架"}] == ["上架中", "待上架"]
+    assert sdk.actions.count("{END}") == sdk.actions.count("{HOME}") == (0 if empty else 2)
+    assert "wheel" not in sdk.actions
+    assert len(scan.first.rows) == len(scan.second.rows) == (0 if empty else 2)
+    assert scan.first.end_marker == scan.second.end_marker == ("TRUSTED_EMPTY" if empty else "NO_MORE")
+
+
+def test_native_listing_departure_from_section_repeats_required_refresh():
+    sdk = ListingDesktop()
+    port = sdk.port()
+    port.open_listing_page_read_only("online")
+    sdk.page = "home"  # An external navigation invalidates section reuse.
+    port.open_listing_page_read_only("waiting")
+    assert sdk.actions.count("商品管理") == 2
+
+
+@pytest.mark.parametrize("empty_pages", [{"online"}, {"waiting"}, {"online", "waiting"}])
+def test_native_listing_original_shadowbot_empty_marker_keeps_single_tour(empty_pages):
+    sdk = ListingDesktop()
+    sdk.empty_pages, sdk.listing_empty_marker = empty_pages, "暂无商品"
+    scan = sdk.listing_reader().read_listing_status_read_only(_read_request())
+    assert sdk.actions.count("商品管理") == 1
+    assert [a for a in sdk.actions if a in {"上架中", "待上架"}] == ["上架中", "待上架"]
+    for page in (scan.first, scan.second):
+        assert page.end_marker == ("TRUSTED_EMPTY" if page.page in empty_pages else "NO_MORE")
+        assert len(page.rows) == (0 if page.page in empty_pages else 2)
+    assert sdk.actions.count("{END}") == sdk.actions.count("{HOME}") == 2-len(empty_pages)
+    assert "wheel" not in sdk.actions and "首页" not in sdk.actions
+    assert all(a not in sdk.actions for a in ("上架", "下架", "编辑", "添加商品"))
+
+
+@pytest.mark.parametrize("fault", ["unbound", "filtered", "stale", "header", "missing_marker", "partial_row"])
+def test_native_listing_original_empty_marker_keeps_source_qualification(fault):
+    from dataclasses import replace
+    from app.adapters.mayi_huatuan_uia import parse_product_list
+    from tests.test_mayi_huatuan_uia import _tree
+    snapshot = _native_snapshot("online")
+    context = dict(snapshot.source_context)
+    tokens = ["商品名称搜索", "上架中", "待上架", "筛选", "等级", "暂无商品", "首页", "商品管理"]
+    if fault == "filtered":
+        context["search_empty"] = False
+    elif fault == "stale":
+        context["observed_at"] = (snapshot.observed_at-timedelta(seconds=121)).isoformat()
+    elif fault == "header":
+        tokens.remove("等级")
+    elif fault == "missing_marker":
+        tokens.remove("暂无商品")
+    elif fault == "partial_row":
+        tokens[6:6] = ["B级", "合成玫瑰甲"]
+    with pytest.raises(UiaReadError):
+        parse_product_list(replace(snapshot, tree=_tree(tokens), source_context=None if fault == "unbound" else context), page="online")
+
+
+@pytest.mark.parametrize("warning,code", [("网络异常", "UIA_NETWORK_OR_LOAD_ERROR"), ("操作过于频繁", "UIA_PLATFORM_RESTRICTED"), ("FILTERED", "UIA_READER_PORT_FAILED")])
+def test_native_listing_original_empty_marker_does_not_mask_page_failure(monkeypatch, warning, code):
+    sdk = ListingDesktop(empty=True)
+    sdk.listing_empty_marker = "暂无商品"
+    if warning == "FILTERED":
+        sdk.search_query = "synthetic filter"
+    original = sdk.GetRootControl
+    def roots():
+        root = original()
+        if sdk.page == "listing" and warning != "FILTERED":
+            doc = next(c for c in root.children[0].children if c.ControlTypeName == "DocumentControl")
+            doc.children.append(ListingControl(sdk, warning))
+        return root
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    with pytest.raises(UiaReadError, match=code):
+        sdk.listing_reader().read_listing_status_read_only(_read_request())
+    assert "{END}" not in sdk.actions and "{HOME}" not in sdk.actions and "wheel" not in sdk.actions
+    assert "待上架" not in sdk.actions
+    assert sdk.actions.count("商品管理") <= (2 if warning == "网络异常" else 1)
+
+
+@pytest.mark.parametrize("message,tours", [("网络异常", 2), ("加载中", 1)])
+def test_native_listing_empty_after_transient_notice_requires_reentry_only_for_network(monkeypatch, message, tours):
+    sdk = ListingDesktop(empty=True)
+    sdk.listing_empty_marker = "暂无商品"
+    original = sdk.GetRootControl
+    listing_reads = 0
+    def roots():
+        nonlocal listing_reads
+        root = original()
+        if sdk.page == "listing":
+            listing_reads += 1
+            # First post-tab readiness observation, then the toast disappears.
+            if listing_reads == 5:
+                doc = next(c for c in root.children[0].children if c.ControlTypeName == "DocumentControl")
+                doc.children.append(ListingControl(sdk, message))
+        return root
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    reader = sdk.listing_reader()
+    scan = reader.read_listing_status_read_only(_read_request())
+    assert scan.first.rows == scan.second.rows == ()
+    assert sdk.actions.count("商品管理") == tours
+    assert reader._recovery_used == (message == "网络异常")
+    assert all(a not in sdk.actions for a in ("{END}", "{HOME}", "wheel"))
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+def test_listing_clears_only_bound_filter_and_rereads_unfiltered_page(monkeypatch, cleared):
+    sdk = ListingDesktop(empty=True)
+    sdk.search_query = "合成筛选"
+    writes = []
+    original = sdk.GetRootControl
+
+    def root():
+        tree = original()
+        if sdk.page != "listing" or not sdk.search_query:
+            return tree
+        doc = tree.children[0].children[0]
+        doc.children = [c for c in doc.children if c.Name != "商品名称搜索"]
+        outer = next(c for c in doc.children if c.ControlTypeName == "EditControl")
+        edit = outer.children[0]
+        def clear(value):
+            writes.append(value)
+            if cleared:
+                sdk.search_query = value
+        edit.IsPassword = False
+        edit.GetValuePattern = lambda: SimpleNamespace(Value=sdk.search_query, IsReadOnly=False, SetValue=clear)
+        return tree
+    monkeypatch.setattr(sdk, "GetRootControl", root)
+    if cleared:
+        scan = sdk.listing_reader().read_listing_status_read_only(_read_request())
+        assert scan.full and sdk.actions.count("商品管理") == 2
+    else:
+        with pytest.raises(UiaReadError):
+            sdk.listing_reader().read_listing_status_read_only(_read_request())
+        assert "待上架" not in sdk.actions
+    assert writes == [""]
+
+
+def test_native_listing_missing_name_never_focuses_a_product_action():
+    sdk = ListingDesktop()
+    sdk.invalid_focus_name = True
+    with pytest.raises(UiaReadError, match="^UIA_READER_PORT_FAILED$"):
+        sdk.listing_reader().read_listing_status_read_only(_read_request())
+    assert sdk.last_port.failure_code == "WINDOWS_UIA_LIST_FOCUS_UNAVAILABLE"
+    assert all(action not in sdk.actions for action in ("上架", "下架", "编辑", "{END}", "{HOME}"))
+
+
+@pytest.mark.parametrize("fault,code", [
+    ("end_missing", "WINDOWS_UIA_LIST_END_NOT_CONFIRMED"),
+    ("home_missing", "WINDOWS_UIA_LIST_TOP_NOT_CONFIRMED"),
+    ("focus_after_end", "WINDOWS_UIA_FOCUS_CHANGED"),
+    ("stop_after_end", "WINDOWS_UIA_STOP_DEADLINE"),
+    ("filtered", "WINDOWS_UIA_FILTERED_ORDERS"),
+])
+def test_native_listing_failed_loading_or_stopped_input_does_not_start_another_tour(fault, code):
+    sdk = ListingDesktop()
+    if fault == "filtered":
+        sdk.search_query = "synthetic filter"
+    else:
+        setattr(sdk, fault, True)
+    expected = code if fault in {"focus_after_end", "stop_after_end"} else "UIA_READER_PORT_FAILED"
+    with pytest.raises(UiaReadError, match=f"^{expected}$"):
+        sdk.listing_reader().read_listing_status_read_only(_read_request())
+    assert sdk.last_port.failure_code == code
+    assert "待上架" not in sdk.actions and sdk.actions.count("商品管理") == 1
+    assert sdk.actions.count("{END}") == (0 if fault == "filtered" else 1)
+    assert sdk.actions.count("{HOME}") == (1 if fault in {"end_missing", "home_missing"} else 0)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_product_scan_uses_bounded_worker_and_rejects_wrong_mode(full):
+    reader = WindowsMayiHuatuanOrderReader(light_worker_target=product_worker,
+                                           listing_worker_target=full_product_worker)
+    method = reader.read_listing_status_read_only if full else reader.read_light_scan_read_only
+    result = method(_read_request())
+    assert result.full is full and result.second.end_marker == "TRUSTED_EMPTY"
+    if full:
+        reader.listing_worker_target = product_worker
+    else:
+        reader.light_worker_target = full_product_worker
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_READ_FAILED$"):
+        method(_read_request())
+
+
+def failed_login_worker(connection, request, seconds, uri_file):
+    connection.send(("error", "WINDOWS_UIA_LOGIN_ATTEMPT_FAILED"))
+    connection.close()
+
+
+@pytest.mark.parametrize("ready_after", [3, None])
+def test_native_uri_waits_for_one_launch_and_never_relaunches(tmp_path, monkeypatch, ready_after):
+    from app.adapters import mayi_huatuan_windows_uia as native
+    sdk = Desktop(windows=0)
+    uri = tmp_path / "uri.txt"
+    uri.write_text("weixin://launchapplet/?appid=synthetic", encoding="utf-8")
+    launches = []
+    monkeypatch.setattr(native.os, "startfile", lambda value: launches.append(True), raising=False)
+    def wait(seconds):
+        sdk.wait(seconds)
+        if ready_after is not None and sdk.elapsed >= ready_after:
+            sdk.windows = 1
+    port = WindowsOrderUiaPort(sdk, uri_file=uri, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=wait)
+    if ready_after is not None:
+        port.open_home_read_only()
+        assert sdk.page == "home" and sdk.elapsed >= ready_after
+    else:
+        with pytest.raises(UiaReadError, match="WINDOWS_UIA_LAUNCH_TIMEOUT"):
+            port.open_home_read_only()
+        with pytest.raises(UiaReadError, match="WINDOWS_UIA_TARGET_WINDOW_UNAVAILABLE"):
+            port.open_home_read_only()
+        assert sdk.elapsed == 20
+    assert launches == [True]
+
+
+def test_native_uri_deadline_stops_waiting_before_ready(tmp_path, monkeypatch):
+    from app.adapters import mayi_huatuan_windows_uia as native
+    sdk = Desktop(windows=0)
+    uri = tmp_path / "uri.txt"
+    uri.write_text("weixin://launchapplet/?appid=synthetic", encoding="utf-8")
+    launches = []
+    monkeypatch.setattr(native.os, "startfile", lambda value: launches.append(True), raising=False)
+    def deadline():
+        if sdk.elapsed >= 1:
+            raise UiaReadError("WINDOWS_UIA_STOP_DEADLINE")
+    port = WindowsOrderUiaPort(sdk, uri_file=uri, desktop_check=deadline, sleeper=sdk.wait)
+    with pytest.raises(UiaReadError, match="WINDOWS_UIA_STOP_DEADLINE"):
+        port.open_home_read_only()
+    assert launches == [True] and sdk.elapsed == 1 and not sdk.actions
+
+
+@pytest.mark.parametrize("marker", ["操作过于频繁", "请输入验证码", "账号或密码错误"])
+def test_native_terminal_ui_blocks_input_and_credential_access(monkeypatch, marker):
+    sdk = Desktop()
+    original = sdk.GetRootControl
+    def roots():
+        root = original()
+        doc = next(c for c in root.children[0].children if c.ControlTypeName == "DocumentControl")
+        doc.children.append(Control(sdk, marker))
+        return root
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    def credentials():
+        raise AssertionError("terminal UI must precede credential access")
+    port = WindowsOrderUiaPort(sdk, credentials=credentials, desktop_check=lambda: None)
+    with pytest.raises(UiaReadError, match="UIA_PLATFORM_RESTRICTED|UIA_LOGIN_VERIFICATION_REQUIRED|UIA_LOGIN_CREDENTIALS_REJECTED"):
+        port.open_home_read_only()
+    assert sdk.actions == []
+
+
+@pytest.mark.parametrize("placement", ["outside_document", "hidden", "retained_document"])
+def test_native_restriction_checks_visible_shell_without_reusing_old_warnings(monkeypatch, placement):
+    sdk = Desktop()
+    sdk.page = "home"
+    original = sdk.GetRootControl
+    def roots():
+        root = original()
+        warning = Control(sdk, "操作过于频繁")
+        if placement == "retained_document":
+            root.children[0].children.insert(0, Control(sdk, "Page-Frame", "DocumentControl", children=[warning]))
+        else:
+            warning.IsOffscreen = placement == "hidden"
+            root.children[0].children.append(warning)
+        return root
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None)
+    if placement == "outside_document":
+        with pytest.raises(UiaReadError, match="UIA_PLATFORM_RESTRICTED"):
+            port.open_home_read_only()
+        assert sdk.actions == []
+    else:
+        port.open_home_read_only()
+        assert sdk.actions == ["activate"]
+
+
+def test_native_local_network_reentry_uses_existing_home_and_frozen_navigation(monkeypatch):
+    sdk = Desktop()
+    sdk.now = FROZEN_NOW
+    original_root = sdk.GetRootControl
+    def roots():
+        sdk.wait(0.01)
+        root = original_root()
+        if sdk.page == "frozen" and sdk.actions.count("明日备货") < 2:
+            doc = next(c for c in root.children[0].children if c.ControlTypeName == "DocumentControl")
+            doc.children = [Control(sdk, "网络异常")]
+        return root
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=sdk.wait)
+    reader = MayiHuatuanCurrentSalesUiaReader(port, clock=lambda: sdk.now, monotonic=lambda: sdk.elapsed, sleeper=sdk.wait)
+    capture = reader.read_current_trade_day_sales_read_only(_read_request(date(2026, 10, 4)))
+    assert sum(row.quantity for row in capture.rows) == 2
+    assert sdk.actions.count("明日备货") == 2
+    assert "订单管理" not in sdk.actions and "wheel" not in sdk.actions
+    assert reader._recovery_used and port._recovery_attempted
+
+
+@pytest.mark.parametrize("notice,reject_again", [("网络异常", False), ("网络异常", True), ("加载中", False)])
+def test_native_network_error_then_empty_requires_a_new_page_request(monkeypatch, notice, reject_again):
+    # Real outage showed an error toast disappearing into an empty view. The
+    # zero must not qualify until an explicit, successful local re-entry.
+    sdk = Desktop()
+    sdk.now, sdk.frozen_quantity, sdk.frozen_empty = FROZEN_NOW, "0", True
+    original_root = sdk.GetRootControl
+    reads = {}
+    def roots():
+        sdk.wait(0.01)
+        root = original_root()
+        if sdk.page == "frozen":
+            entry = sdk.actions.count("明日备货")
+            reads[entry] = reads.get(entry, 0) + 1
+            if (entry == 1 or reject_again) and reads[entry] <= 2:
+                doc = next(c for c in root.children[0].children if c.ControlTypeName == "DocumentControl")
+                doc.children = [Control(sdk, notice)]
+        return root
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, clock=lambda: sdk.now, sleeper=sdk.wait)
+    reader = MayiHuatuanCurrentSalesUiaReader(port, clock=lambda: sdk.now, monotonic=lambda: sdk.elapsed, sleeper=sdk.wait)
+    if reject_again:
+        with pytest.raises(UiaReadError, match="UIA_NETWORK_OR_LOAD_ERROR") as failure:
+            reader.read_current_trade_day_sales_read_only(_read_request(date(2026, 10, 4)))
+        assert failure.value.diagnostics["recoveries"] == 1
+    else:
+        capture = reader.read_current_trade_day_sales_read_only(_read_request(date(2026, 10, 4)))
+        assert capture.rows == ()
+    assert reader._recovery_used == port._recovery_attempted == (notice == "网络异常")
+    assert sdk.actions.count("明日备货") == (2 if notice == "网络异常" else 1)
+    assert "订单管理" not in sdk.actions and "wheel" not in sdk.actions
+
+
+@pytest.mark.parametrize("blocker", ["budget", "focus"])
+def test_native_local_recovery_cannot_bypass_budget_focus_or_launch_uri(monkeypatch, blocker):
+    sdk = Desktop()
+    if blocker == "focus":
+        monkeypatch.setattr(sdk, "GetForegroundWindow", lambda: 999)
+    port = WindowsOrderUiaPort(sdk, uri_file="must-not-be-used", desktop_check=lambda: None)
+    with pytest.raises(UiaReadError, match="UIA_READER_TIME_BUDGET_EXCEEDED|WINDOWS_UIA_FOCUS_CHANGED"):
+        port.recover_read_only_page(page="frozen", reason="UIA_NETWORK_OR_LOAD_ERROR", should_continue=lambda: blocker != "budget")
+    assert sdk.actions == [] and not port._uri_opened
+
+
+def test_native_login_expiry_reuses_the_existing_login_entry_only_once(monkeypatch):
+    sdk = Desktop(login=True)
+    sdk.page = "frozen"
+    port = WindowsOrderUiaPort(sdk, credentials=lambda: None, desktop_check=lambda: None, sleeper=sdk.wait)
+    recovered = []
+    def existing_login_entry():
+        recovered.append(True)
+        sdk.login, sdk.page = False, "home"
+        port._login_attempted, port._login_authenticated = True, True
+    monkeypatch.setattr(port, "_login", existing_login_entry)
+    port.recover_read_only_page(page="frozen", reason="UIA_LOGIN_REQUIRED", should_continue=lambda: True)
+    assert recovered == [True] and sdk.page == "frozen"
+    with pytest.raises(UiaReadError, match="WINDOWS_UIA_RECOVERY_NOT_ALLOWED"):
+        port.recover_read_only_page(page="frozen", reason="UIA_LOGIN_REQUIRED", should_continue=lambda: True)
+    assert recovered == [True]
+
+
+def diagnostic_error_worker(connection, request, seconds, uri_file):
+    connection.send(("error", "UIA_READER_TIME_BUDGET_EXCEEDED", {
+        "stage": "FROZEN_DETAIL", "last_reason": "UIA_FROZEN_HEADER_MISMATCH", "observations": 9, "recoveries": 1,
+    }))
+    connection.close()
+
+
+def restricted_worker(connection, request, seconds, uri_file):
+    connection.send(("error", "UIA_PLATFORM_RESTRICTED"))
+    connection.close()
+
+
+def network_failure_worker(connection, request, seconds, uri_file):
+    connection.send(("error", "UIA_NETWORK_OR_LOAD_ERROR"))
+    connection.close()
+
+
+def test_repeated_network_failure_halts_native_host_only_after_second_read():
+    reader = WindowsMayiHuatuanOrderReader(current_sales_worker_target=network_failure_worker)
+    for expected in ("", "UIA_PERSISTENT_NETWORK_OR_LOAD_ERROR"):
+        with pytest.raises(UiaReadError, match="UIA_NETWORK_OR_LOAD_ERROR"):
+            reader.read_current_trade_day_sales_read_only(_read_request())
+        assert reader.stop_reason == expected
+    with pytest.raises(UiaReadError, match="UIA_PERSISTENT_NETWORK_OR_LOAD_ERROR"):
+        reader.read_current_trade_day_sales_read_only(_read_request())
+
+
+def unsafe_diagnostic_worker(connection, request, seconds, uri_file):
+    connection.send(("error", "UIA_READER_TIME_BUDGET_EXCEEDED", {"stage": "FROZEN_DETAIL", "private": "secret-url"}))
+    connection.close()
+
+
+def test_native_failure_context_survives_ipc_and_terminal_state_blocks_another_worker():
+    reader = WindowsMayiHuatuanOrderReader(worker_target=diagnostic_error_worker)
+    with pytest.raises(UiaReadError, match="FROZEN_DETAIL.*UIA_FROZEN_HEADER_MISMATCH") as failure:
+        reader.read_orders_read_only(_read_request())
+    assert failure.value.code == "UIA_READER_TIME_BUDGET_EXCEEDED"
+    assert failure.value.diagnostics["recoveries"] == 1
+    reader = WindowsMayiHuatuanOrderReader(worker_target=restricted_worker)
+    with pytest.raises(UiaReadError, match="UIA_PLATFORM_RESTRICTED"):
+        reader.read_orders_read_only(_read_request())
+    reader.context = SimpleNamespace()
+    with pytest.raises(UiaReadError, match="UIA_PLATFORM_RESTRICTED"):
+        reader.read_orders_read_only(_read_request())
+    with pytest.raises(UiaReadError, match="WINDOWS_UIA_WORKER_EXITED") as failure:
+        WindowsMayiHuatuanOrderReader(worker_target=unsafe_diagnostic_worker).read_orders_read_only(_read_request())
+    assert "secret" not in str(failure.value)
+
+
+def test_native_worker_does_not_replace_budget_abort_with_a_prior_network_error(monkeypatch):
+    import sys
+    from app.adapters import mayi_huatuan_windows_uia as native
+    monkeypatch.setattr(native, "require_interactive_desktop", lambda: None)
+    monkeypatch.setitem(sys.modules, "uiautomation", SimpleNamespace(Logger=SimpleNamespace(SetLogFile=lambda value: None)))
+    monkeypatch.setattr(native, "WindowsOrderUiaPort", lambda *a, **kw: SimpleNamespace(
+        failure_code="UIA_NETWORK_OR_LOAD_ERROR", _login_attempted=False, _login_authenticated=False))
+    class Reader:
+        def __init__(self, *args, **kwargs):
+            pass
+        def read_orders_read_only(self, request):
+            raise UiaReadError("UIA_READER_TIME_BUDGET_EXCEEDED", diagnostics={
+                "stage": "FROZEN_DETAIL", "last_reason": "UIA_FROZEN_HEADER_MISMATCH", "recoveries": 1})
+    monkeypatch.setattr(native, "MayiHuatuanCurrentSalesUiaReader", Reader)
+    messages = []
+    connection = SimpleNamespace(send=messages.append, close=lambda: None)
+    native._read_worker(connection, _read_request(), 2, None)
+    assert messages[0][1] == "UIA_READER_TIME_BUDGET_EXCEEDED"
+    assert messages[0][2]["last_reason"] == "UIA_FROZEN_HEADER_MISMATCH"
+
+
+@pytest.mark.parametrize("extra_field", [False, True])
+def test_employee_login_handles_filled_placeholders_and_nested_button_text(monkeypatch, extra_field):
+    from app.adapters.mayi_huatuan_windows_uia import _Node
+    sdk = Desktop()
+    controls = [Control(sdk, "window", "WindowControl", rect=(100, 0, 1500, 1300)),
+                Control(sdk, "欢迎使用蚂蚁花团供应商员工端", rect=(200, 200, 1300, 370))]
+    fields = []
+    for top in ((450, 570, 680) if extra_field else (450, 570)):
+        rect = (400, top, 1300, top + 70)
+        field = Control(sdk, "", "EditControl", rect=rect)
+        field.value = "synthetic-already-filled"
+        fields.append(field)
+        controls.extend([Control(sdk, "", "EditControl", rect=rect, children=(field,)), field])
+    controls.extend([Control(sdk, "登录", "ButtonControl", rect=(300, 750, 1400, 820)),
+                     Control(sdk, "登录", rect=(800, 770, 900, 800))])
+    nodes = [_Node(c, index, c.Name, c.ControlTypeName,
+                   (c.BoundingRectangle.left, c.BoundingRectangle.top, c.BoundingRectangle.right, c.BoundingRectangle.bottom), True)
+             for index, c in enumerate(controls)]
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None)
+    port._window = controls[0]
+    monkeypatch.setattr(port, "_refresh", lambda: nodes)
+    monkeypatch.setattr(port, "_active_nodes", lambda ns: ns)
+    if extra_field:
+        with pytest.raises(UiaReadError, match="^WINDOWS_UIA_LOGIN_FORM_UNAVAILABLE$"):
+            port._login_fields()
+        assert not sdk.actions
+    else:
+        assert port._login_fields() == tuple(fields)
+        port._click("登录")
+        assert sdk.actions == ["登录"]
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_native_new_employee_login_and_manual_verification(monkeypatch, drift):
+    sdk = Desktop()
+    sdk.page = "home"
+    original = sdk.GetRootControl
+    stage = "main"
+    actions = []
+    wait_count = 0
+    def switch(*args, **kwargs):
+        nonlocal stage
+        stage = "employee"
+        actions.append("switch")
+    def submit(*args, **kwargs):
+        nonlocal stage
+        stage = "otp"
+        actions.append("submit")
+    def roots():
+        tree = original()
+        if stage == "home":
+            return tree
+        window = tree.children[0]
+        nodes = []
+        if stage == "otp":
+            nodes.append(Control(sdk, "请输入验证码"))
+        else:
+            nodes.append(Control(sdk, "当前登录：员工账号" if stage == "employee" else "当前登录：供应商主账号"))
+            tab = Control(sdk, "员工账号")
+            tab.Click = switch
+            nodes.append(tab)
+            for label, private in (("请输入登录手机号", False), ("请输入登录密码", True)):
+                edit = Control(sdk, "", "EditControl")
+                edit.IsEnabled, edit.IsPassword = True, private and not drift
+                edit.GetValuePattern = lambda p=private: SimpleNamespace(
+                    IsReadOnly=False, SetValue=lambda value: actions.append("password" if p else "phone") is None)
+                group = Control(sdk, "", "GroupControl", children=[Control(sdk, label)])
+                nodes.append(Control(sdk, "", "EditControl", children=[group, edit]))
+            button = Control(sdk, "登录供应商端", "ButtonControl")
+            button.IsEnabled, button.Click = True, submit
+            nodes.append(button)
+        window.children = [Control(sdk, "Page-Frame", "DocumentControl", children=nodes)]
+        return tree
+    def wait(_):
+        nonlocal stage, wait_count
+        if stage == "otp":
+            wait_count += 1
+            if wait_count == 2:
+                stage = "home"
+    def credentials():
+        actions.append("credentials")
+        return SimpleNamespace(account="synthetic", password="synthetic")
+    monkeypatch.setattr(sdk, "GetRootControl", roots)
+    monkeypatch.setattr(sdk, "GetForegroundWindow", lambda: 202 if stage == "otp" and wait_count == 1 else 101)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, sleeper=wait, credentials=credentials)
+    if drift:
+        with pytest.raises(UiaReadError):
+            port.open_home_read_only()
+        assert actions == ["switch"]
+    else:
+        port.open_home_read_only()
+        assert actions == ["switch", "credentials", "phone", "password", "submit"]
+        assert port._login_authenticated and wait_count == 2
+
+
+def test_failed_login_is_not_repeated_in_the_same_host():
+    reader = WindowsMayiHuatuanOrderReader(worker_target=failed_login_worker)
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_LOGIN_ATTEMPT_FAILED$"):
+        reader.read_orders_read_only(_read_request())
+    reader.context = SimpleNamespace()  # A second process must never be created.
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_LOGIN_ATTEMPT_FAILED$"):
+        reader.read_orders_read_only(_read_request())
+
+
+def test_native_factory_requires_explicit_opt_in_and_available_dependency(monkeypatch):
+    from app.adapters import mayi_huatuan_windows_uia as native
+    with pytest.raises(UiaReadError, match="^SUPPORTED_SKY_PORT_REQUIRED$"):
+        native.build_windows_order_reader()
+    monkeypatch.setattr(native.importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_DEPENDENCY_UNAVAILABLE$"):
+        native.build_windows_order_reader(native=True)
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_COMPOSITION_INVALID$"):
+        native.build_windows_order_reader(native=True, sky_port=object())
 
 
 @pytest.mark.parametrize("worker", [frozen_capture_worker, order_takeover_worker])

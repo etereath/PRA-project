@@ -21,6 +21,7 @@ from app.repositories.workbook_repository import save_table_records
 from app.review_policy import allowed_review_statuses
 from app.services.automation import AutomationExecutionContext
 from app.services.current_sales_recovery import CurrentSalesRecoveryService
+from app.services.current_sales_observation import CurrentTradeDaySalesCapture, CurrentTradeDaySalesRow
 from app.services.daily_closing import DailyClosingService, closing_jobs, CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID, REVIEW_TYPE
 from app.services.notification_outbox import NotificationOutboxService, FeishuOutboxSender
 from app.services.operational_time import OperationalTimeService
@@ -54,6 +55,7 @@ class ClosingReader:
         now = self.clock()
         current_day = OperationalTimeService().classify(now).platform_trade_date
         self.last_historical = request.requested_platform_trade_date < current_day
+        assert self.last_historical, "intraday observations must use cumulative sales"
         if self.last_historical:
             self.history_calls += 1
             if self.history_failure:
@@ -78,6 +80,25 @@ class ClosingReader:
             data["no_more_marker_visible"] = False
         return page_capture_from_json(data)
 
+    def read_current_trade_day_sales_read_only(self, request):
+        now = self.clock()
+        self.last_historical = False
+        self.current_calls += 1
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        quantities = iter((self.current_total // 2, self.current_total - self.current_total // 2)) if self.current_total is not None else None
+        totals = {}
+        for row in data["rows"]:
+            quantity = int(row["order_qty"])
+            if quantities is not None and row["platform_product_name"] == "合成玫瑰甲":
+                quantity = next(quantities)
+            key = (row["platform_product_name"], row["grade"])
+            totals[key] = totals.get(key, 0) + quantity
+        return CurrentTradeDaySalesCapture(
+            request.requested_platform_trade_date, now, now,
+            tuple(CurrentTradeDaySalesRow(name, grade, qty) for (name, grade), qty in totals.items()),
+            "扎", True, "NO_MORE", "EXPLICIT_PAGE_DATE", "a" * 64, "b" * 64,
+        )
+
     def acknowledge_last_result(self):
         if self.ack_failure and self.last_historical:
             raise OSError("synthetic ACK response loss")
@@ -96,6 +117,63 @@ def cycle(tmp_path):
         return service.run_cycle(reader=reader, mappings_provider=_mappings, clock=clock,
             notification_channel="fake", regular_observation=True, owner_token="isolated-combined-host")
     return runtime, repo, service, DailyClosingService(runtime), reader, state, run
+
+
+@pytest.mark.parametrize("refund_only", [False, True])
+def test_closing_retains_zero_refunds_in_hashed_source_and_rejects_tampering(cycle, refund_only, monkeypatch):
+    from decimal import Decimal
+    import sqlite3
+    runtime, _, _, closing_service, reader, _, run = cycle
+    original = reader.read_orders_read_only
+    def refunded(request):
+        capture = original(request)
+        refunds = tuple(replace(row, order_qty=0, order_transaction_amount="0", purchase_sequence=None) for row in capture.rows[:1])
+        return replace(capture, rows=() if refund_only else capture.rows, zero_refund_rows=refunds)
+    reader.read_orders_read_only = refunded
+    reader.ack_failure = True  # persisted source recovery must retain refunds too
+    inventory = _inventory(runtime)
+    assert not run().errors
+    evidence = closing_service.history(DAY)[0]
+    assert evidence["zero_refund_count"] == 1
+    assert evidence["purchase_sequence_missing"] == 1
+    assert evidence["quantity"] == (0 if refund_only else 30)
+    from app.operations_web.closing import render_closing
+    view = closing_service.view(DAY)
+    assert len(view["zero_refund_items"]) == 1
+    assert "已退款" in render_closing(view, csrf_token="synthetic", can_maintain=False)
+    assert _inventory(runtime) == inventory
+    run()
+    assert reader.history_calls == 1 and len(closing_service.history(DAY)) == 1
+    batch_id = evidence["observation_batch_id"]
+    assert DailyClosingService(SQLiteRuntimeRepository(runtime.db_path)).qualified_batch(batch_id, target=DAY) == {
+        k: evidence[k] for k in ("observation_batch_id", "content_sha256", "observed_at", "order_count", "zero_refund_count", "quantity", "transaction_amount", "purchase_sequence_missing")}
+    with closing(runtime.connect_read()) as connection:
+        stored = connection.execute("SELECT requested_range_json FROM order_observation_batches WHERE observation_batch_id=?", (batch_id,)).fetchone()
+        metadata = json.loads(stored[0])
+        count = connection.execute("SELECT COUNT(*) FROM order_observation_items WHERE observation_batch_id=?", (batch_id,)).fetchone()[0]
+    assert count == (0 if refund_only else 3)
+    assert metadata["zero_refund_items"][0]["source_status"] == "REFUNDED"
+    assert Decimal(metadata["zero_refund_items"][0]["order_transaction_amount"]) == 0
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"), closing(runtime.connect_write()) as connection, connection:
+        metadata["zero_refund_items"][0]["platform_product_name"] = "changed refund identity"
+        connection.execute("UPDATE order_observation_batches SET requested_range_json=? WHERE observation_batch_id=?",
+                           (json.dumps(metadata), batch_id))
+    original_read = runtime.connect_read
+    class CorruptSourceRead:
+        def __init__(self):
+            self.connection = original_read()
+        def execute(self, sql, params=()):
+            cursor = self.connection.execute(sql, params)
+            if sql.startswith("SELECT * FROM order_observation_batches"):
+                row = dict(cursor.fetchone())
+                row["requested_range_json"] = json.dumps(metadata)
+                return SimpleNamespace(fetchone=lambda: row)
+            return cursor
+        def close(self):
+            self.connection.close()
+    monkeypatch.setattr(runtime, "connect_read", CorruptSourceRead)
+    with pytest.raises(ValueError, match="hash|capability"):
+        closing_service.qualified_batch(batch_id, target=DAY)
 
 
 def test_cross_day_closing_locks_once_without_changing_current_sales_or_inventory(cycle):

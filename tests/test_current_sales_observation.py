@@ -40,6 +40,23 @@ def _capture(now=NOW):
     )
 
 
+def test_uia_composition_retires_current_order_authority_without_deleting_history(tmp_path):
+    from app.services.uia_listing_runtime import uia_listing_jobs
+    from tests.test_current_sales import _read
+    from tests.test_order_observation import _batch, _importer, _runtime_with_order_claim
+    runtime, repo, claim = _runtime_with_order_claim(tmp_path)
+    _importer(runtime).import_batch(_batch(claim), mappings=_mappings(), claim=claim)
+    assert _read(runtime).quantity == 4
+    with runtime.connect_read() as connection:
+        before = [dict(row) for row in connection.execute("SELECT * FROM order_observation_items")]
+    for job in uia_listing_jobs():
+        repo.upsert_job(job, now=NOW)
+    state = _read(runtime)
+    assert state.quantity is None and state.quality == "UNAVAILABLE"
+    with runtime.connect_read() as connection:
+        assert [dict(row) for row in connection.execute("SELECT * FROM order_observation_items")] == before
+
+
 class CumulativeReader(Reader):
     def __init__(self):
         super().__init__()
@@ -67,7 +84,7 @@ def _run(service, reader, now=NOW):
     )
 
 
-def test_cumulative_host_restart_then_order_takeover_keeps_inventory(tmp_path):
+def test_cumulative_host_restart_then_new_cumulative_keeps_inventory(tmp_path):
     runtime, _, service = _runtime(tmp_path)
     before = _inventory(runtime)
     reader = CumulativeReader()
@@ -83,27 +100,26 @@ def test_cumulative_host_restart_then_order_takeover_keeps_inventory(tmp_path):
     _run(restarted, reader)
     assert reader.cumulative_calls == 1
     later = NOW + CADENCE
-    reader.cumulative = None  # trusted Reader observed order rollover
-    reader.capture = replace(
-        reader.capture,
-        scan_started_at=later - timedelta(seconds=1),
-        scan_completed_at=later,
-        rows=tuple(replace(row, observed_at=later) for row in reader.capture.rows),
+    reader.cumulative = replace(
+        _capture(later),
+        rows=(CurrentTradeDaySalesRow("合成玫瑰甲", "A级", 9),),
     )
     assert not _run(restarted, reader, later).errors
     current = restarted.current(now=later)
-    assert current.quantity == 5 and current.selected.provider == "CURRENT_DAY_ORDERS"
+    assert current.quantity == 9 and current.selected.provider == "CURRENT_TRADE_DAY_SALES"
+    assert reader.calls == 0
     assert len(current.evidence) == 2
     view = CurrentSalesQueryService(runtime).read_all(
         platform_name=SCOPE.platform_name, now=later, expected_cadence=CADENCE
     )
-    assert sum(group.quantity for group in view.groups) == 5
+    assert sum(group.quantity for group in view.groups) == 9
     assert _inventory(runtime) == before
 
 
-def test_owner_qualified_uia_runs_frozen_closing_restart_and_midnight_order_attempt(tmp_path):
+@pytest.mark.parametrize("today_available", [False, True])
+def test_owner_qualified_uia_keeps_closing_separate_from_midnight_source(tmp_path, today_available):
     from app.adapters.mayi_huatuan_uia import MayiHuatuanCurrentSalesUiaReader
-    from tests.test_mayi_huatuan_uia import ScriptedCurrentSalesPort, _tree, _frozen, _header, _card
+    from tests.test_mayi_huatuan_uia import ScriptedCurrentSalesPort, ScriptedProductPort, _tree, _frozen, _header, _card, _native_snapshot, _native_parent_hash
 
     class Port(ScriptedCurrentSalesPort):
         def open_order_date_read_only(self, target):
@@ -115,11 +131,21 @@ def test_owner_qualified_uia_runs_frozen_closing_restart_and_midnight_order_atte
             card = [f"下单时间：{target.isoformat()} 00:00:00" if token.startswith("下单时间：") else token for token in card]
             self.views = iter([_tree(header + card + ["没有更多了"])] * 2)
 
+    class TodayPort(Port):
+        open_today_supply_read_only = ScriptedProductPort.open_today_supply_read_only
+        observe_today_supply_page = ScriptedProductPort.observe_product_page
+        scroll_today_supply_read_only = ScriptedProductPort.scroll_today_supply_read_only
+
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.page = None
+            self.product_views = {}
+
     runtime, _, service = _runtime(tmp_path)
     before = _inventory(runtime)
     tokens = _frozen(quantity="7")
     tokens[tokens.index("D")] = "A"
-    port = Port(quantity="7", frozen=[_tree(tokens)] * 2, now=NOW + timedelta(hours=2))
+    port = (TodayPort if today_available else Port)(quantity="7", frozen=[_tree(tokens)] * 2, now=NOW + timedelta(hours=2))
     reader = MayiHuatuanCurrentSalesUiaReader(port, clock=lambda: port.now,
         monotonic=lambda: port.elapsed, sleeper=port.advance)
     closing = DailyClosingService(runtime)
@@ -139,17 +165,37 @@ def test_owner_qualified_uia_runs_frozen_closing_restart_and_midnight_order_atte
     calls = list(port.opened)
     cycle(restarted)
     assert port.opened == calls  # fresh fact and locked Closing both survive restart
-    # Midnight of the SAME sales day: qualified orders replace, never add 7.
+    # Midnight of the same sales day cannot trigger an intraday order read.
     port.now = port.now.replace(hour=16, minute=0, second=0, microsecond=0)
-    cycle(restarted)
+    # Tomorrow-stock clears at midnight. That zero is not a current-sales fact,
+    # even when today's replacement source is temporarily unavailable.
+    port.home_views = iter([["今日供应", "9", "扎", "明日备货", "0", "扎"]] * 4)
+    port.views = iter([_tree(["商品名称", "汇总数量", "金额", "暂无信息"])] * 2)
+    target = OperationalTimeService().classify(port.now).platform_trade_date
+    if today_available:
+        snapshot = _native_snapshot("today", now=port.now, grade="A级", qty="9")
+        snapshot = replace(snapshot, source_context={**snapshot.source_context,
+            "selected_date": target.isoformat()})
+        snapshot.source_context["parent_content_sha256"] = _native_parent_hash(snapshot.source_context)
+        port.product_views = {"today": iter([snapshot] * 4)}
+    restarted.run_cycle(reader=reader, mappings_provider=_mappings,
+        clock=lambda: port.now, owner_token="synthetic-owner-uia", regular_observation=True)
+    assert port.opened == calls + ([("today", target)] if today_available else [])
     current = restarted.current(now=port.now)
-    assert current.quantity == 9 and current.selected.provider == "CURRENT_DAY_ORDERS"
-    assert len(current.evidence) == 2
+    expected_quantity = 9 if today_available else 7
+    assert current.quantity == expected_quantity and current.selected.provider == "CURRENT_TRADE_DAY_SALES"
+    assert current.freshness == ("FRESH" if today_available else "STALE") and len(current.evidence) == (2 if today_available else 1)
     aggregate = CurrentSalesQueryService(runtime).read_all(platform_name=SCOPE.platform_name,
         now=port.now, expected_cadence=CADENCE)
-    assert sum(row.quantity for row in aggregate.groups) == 9
+    assert sum(row.quantity for row in aggregate.groups) == expected_quantity
     assert closing.view(SCOPE.platform_trade_date)["history"][0]["quantity"] == 5
     assert _inventory(runtime) == before
+    if today_available:
+        after_restart = CurrentSalesRecoveryService(SQLiteRuntimeRepository(runtime.db_path), expected_cadence=CADENCE)
+        assert after_restart.current(now=port.now).quantity == 9
+        calls = list(port.opened)
+        cycle(after_restart)
+        assert port.opened == calls
 
 
 @pytest.mark.parametrize("cutoff", [17, 18])
@@ -336,9 +382,9 @@ def test_cumulative_provider_label_follows_persisted_source_across_web_pages(tmp
     for path in ("/today", "/database/quality"):
         status, _, body = _call_app(app, path=path, cookie=cookie)
         assert status == "200 OK"
-        assert "明日备货累计观察" in body
+        assert "平台累计销量观察" in body
         assert "完整订单页" not in body
     model = {"variety": "合成玫瑰甲", "grade": "A级", "unit": "扎", "fact_date": SCOPE.platform_trade_date,
              "reference_quantity": None, "supply": None, "carryover": None,
              "commitment": service.current(now=NOW), "problems": [], "current": {}, "history": []}
-    assert "明日备货累计观察" in render_supply(model, groups=[("合成玫瑰甲", "A级", "扎")], csrf_token="synthetic")
+    assert "平台累计销量观察" in render_supply(model, groups=[("合成玫瑰甲", "A级", "扎")], csrf_token="synthetic")
