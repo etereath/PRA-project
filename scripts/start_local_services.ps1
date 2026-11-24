@@ -10,7 +10,7 @@ $LocalEnvPath = Join-Path $PSScriptRoot "local_env.ps1"
 Set-Location $ProjectRoot
 $InstalledLauncher = Join-Path $ProjectRoot "data/runtime/operating-cycle-launcher.txt"
 if ((Test-Path -LiteralPath $InstalledLauncher) -and
-    ([IO.Path]::GetFullPath($RuntimeDb) -eq (Join-Path $ProjectRoot "data\runtime\pra_runtime.sqlite3"))) {
+    ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RuntimeDb) -eq (Join-Path $ProjectRoot "data\runtime\pra_runtime.sqlite3"))) {
     $Launcher = [IO.File]::ReadAllText($InstalledLauncher, [Text.Encoding]::UTF8).Trim()
     & pwsh.exe -NoProfile -File $Launcher -Mode Queue
     exit $LASTEXITCODE
