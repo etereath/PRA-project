@@ -1,29 +1,29 @@
-# PRA 目标职责与 13.7 实现交接
+# PRA 目标职责与架构交接矩阵
 
-角色：Canonical / Accepted Target Architecture and Handoff。承接已合并 PR #45 的原 G2 与增量吸收，IG-01～IG-13 在本文统一维护。此为目标职责，不代表生产已实现。业务语义见[业务合同](../business_contract.md)，代码现状见[实现图](task13_6_current_implementation_map.md)，阶段许可见[状态页](../project_current_status.md)。
+角色：Canonical / Target Architecture and Module Responsibility Matrix（2026-12-06 P0 对齐更新）。产品规模、单账号简化、全面去影刀迁 UIA 与 `farm-assistant-foundation-poc` 子项目边界以 [Owner Product Boundary](../owner_product_boundary.md) 为准，业务语义见 [业务合同](../business_contract.md)，多 Agent 施工契约见 [多 Agent 开发规格说明](../agent_development_spec.md)，实时进度见 [状态页](../project_current_status.md)。
 
 ## 1. 责任与宿主
 
 | 责任 | 目标 owner/宿主 | 关键边界 |
 |---|---|---|
-| 决定价格、Exposure、上下架 | 当前 Human / Operations Web | 未来销售 Agent 只替换决策来源；当前不实现自动策略 |
+| 决定价格、Exposure、上下架 | 当前 Human / `Operations Web`；P3 起支持承接 `farm-assistant-foundation-poc` 主项目派发指令 | 外部主项目与未来 Agent 只作为决策发起源接入，不绕过确定性校验、授权与执行链 |
 | 有 scope、TTL、完成条件的 Intent | Business Application 的持久逻辑记录 | 先记录新有效决定；不直接操作平台 |
 | Runtime Task | 现有 Task/history | 明确动作；不是第三套平台事实 |
 | 等待人工授权 | Human + Operations Web workflow | prepare/submit、supersede/cancel/expire；后台不扫描所有 pending 自动执行 |
 | 最终确认后的可靠交接 | Execution Authorization + 最小持久 continuation | 可由持久事实决定继续、跟踪已有发布、重新确认或终止 |
 | 持久 execution continuation | TaskExecutionCoordinator，托管现有长期 Queue Service | 重新发现、blocker re-evaluation、publish/result/terminal、UNKNOWN/RECONCILE；不新建 daemon |
-| UI 副作用、结果和超时 | 既有 v4/v5、Queue、Worker、Importer、Watchdog | 保持写前读取/旧值比较/写后确认和唯一 RECONCILE |
+| UI 副作用、结果和超时 | 既有 v4/v5 账本、Queue、Importer、Watchdog + **P1 原生 Windows UIA 执行器**（替代影刀 Worker） | 共用跨进程桌面 UIA 互斥锁；保持写前读取/旧值比较/写后独立回读和唯一 RECONCILE |
 | 定期 Observation/Closing/恢复校准 | Automation Service | READ_ONLY 排程与资源协调；不成为普通销售写 Controller |
 | Observation Health | Automation 侧 ObservationHealthService | provider/cadence/fallback/recovery；Incident 严重度不授予平台写权限 |
 | Product Master | 13.7-2B 后的 Runtime DB + 版本化管理 Service | cutover 前仍由 `products.xlsx` 负责；不复制实物库存、不隐式回退工作簿 |
-| Platform Product Mapping | 13.7-2B 后的 Runtime DB + 版本化管理 Service | 显式 `platform_name/account_id/platform_product_identity/internal_sku`；cutover 前仍由工作簿编译结果负责 |
+| Platform Product Mapping | Runtime DB + 版本化管理 Service | 公共身份仅 `platform_name + platform_product_identity → internal_sku`（`account_id` 仅作内部兼容字段）；不隐式回退工作簿 |
 | Price / Listing Rules | 本阶段继续由各自 workbook authority | 绑定规范化规则集 digest；未来迁库另做独立 cutover，不与 Product/Mapping 机械捆绑 |
 | Qualified Observation | 13.7-2C qualification contract；事实 owner 仍是 immutable evidence | 输出 quality/freshness/scope/identity/source refs，不自行决定 blocker |
 | 当前 Commitment | 当前事实 selector/projection | provider/evidence/scope/freshness 可追踪；新累计事实替换旧 current，不相加 |
 | Supply | 统一供给事实选择责任 | 同日最高阶段覆盖，Carryover 独立；不为三个 stage 建三个子系统 |
 | 实物库存 | 现有唯一 DB Inventory authority | Exposure 不写实物；physical/accounting event 契约另行明确 |
 | Review/通知 | 既有 Review/Token/Outbox | 按类型区别授权、Closing S2、Observation 与价格保护，复用通道 |
-| ShadowBot identity mapping | 既有 Executor/部署配置 | cutover 后由 Runtime mapping generation 生成/同步为 derived locator，部署只补 UI-only 字段；绑定 generation/digest，不是独立 authority 或 fallback |
+| 平台 UI 定位与驱动 | 各平台原生 Windows UIA Reader / Executor（过渡期保留影刀直至 P1 切流退役） | 定位语义留在平台 Adapter 内，绑定有效映射与商品核验，不是独立业务权威 |
 | blocker enforcement | 既有 Authorization / Coordinator / Observation Health / Queue 宿主 | 使用共同结构化 scope/category；不新建平行 Queue、Review 状态机或 blocker daemon |
 
 逻辑责任不等于必须新建表、类或状态机。先审计 Task/origin/history、v4/v5 batch、operation、execution_attempt、receipt、Automation Event 的承载能力。
@@ -47,7 +47,7 @@ Product/Mapping 回滚只允许把所有正式 consumers 原子恢复到一个�
 
 Authorization 对新写、Coordinator 对 continuation/UNKNOWN、Observation Health 对 provider/account health 分别消费同一结构化 qualification/blocker context；运行期记录必须含 category、evidence refs、精确 scope、blocked/allowed operations、owner、自动释放条件和人工恢复路径。Review 使用已有 `blocked_actions`，不得再以“同 SKU+platform 任意 pending Review”建立平行 blanket gate。
 
-真实写前必须把 configured target account 与 active session binding evidence 区分并核对，连同 internal SKU、platform product identity、authority/mapping generation 和 locator artifact digest 进入 authorization/execution identity evidence。无法证明或 mismatch 时按 GQB-4 停止受影响账号全部新写，保留安全的 identity-calibration READ_ONLY/diagnostics，且不记录凭据或冻结无关账号。
+真实写前必须在目标平台窗口内读取当前商品值并与 `expected_old` 比对，绑定 `platform_name`、`internal_sku`、`platform_product_identity` 及当前有效映射身份；按 [Owner Product Boundary](../owner_product_boundary.md) 不建设 `active session/account binding` 或页面身份认证层。窗口歧义、商品无法唯一定位或旧值不符时直接在提交前 `zero-write` 失败。
 
 作用域只能按 `Task → SKU+Action → SKU All Writes → Platform/Account Write Queue → Cross-platform System` 逐级证明。platform/account 全队列仅允许 GQB-1 Critical Business Risk、GQB-2 Observation Blindness、GQB-3 Critical Control Plane Failure、GQB-4 Side-effect/Identity Integrity Failure；仍应保留安全的 READ_ONLY、Recovery Calibration、唯一 RECONCILE、Health/diagnostics 与人工恢复。新增第五类或阻断无共享风险对象前必须先提交并获得接受的 Global Queue Blocker Proposal。
 
@@ -149,12 +149,10 @@ IG-05 的库存记账事件选择是明确保留给 13.7 的实现契约；未�
 
 G2 未批准固定新增表集合、独立 Dispatch 状态机、Commitment 必须 snapshot 表、Closing 维护只能 generation 重扫、全面废除 sales-driven accounting，或按横向 Package A→G 逐个写完才集成。
 
-## 7. Agent 与多平台接口
+## 7. 主项目 `farm-assistant-foundation-poc` 子系统接口与多平台边界
 
-13.7 只保留 `AgentInterventionHook`：发布 trigger_type、incident_id、platform、risk_level、最新 scan refs 和 diagnostic context refs 等结构化事实，消费者可为任意 Agent 或无人消费。确定性恢复不依赖消费者在线。
-
-Task14-B 的 OpsQueryFacade 返回 scope/granularity、authority role、时间、quality/health 和 source refs；Controlled Tool Facade 首版可请求 READ_ONLY Recovery Calibration、解释 blocker、附加结构化诊断、查询 receipt。仍绑定主体/capability、幂等键、参数 allowlist 和审计。
-
-14-B 首版不得创建/批准 Sales Control Intent、提交/调整销售 Task、代替 Human final confirmation、执行 Closing 管理维护、直接写 DB/Queue/v4/v5、修改权限/capability/emergency flag 或伪造 SYSTEM_EMERGENCY。这不限制未来另行设计的销售 Controller 接入，但不属于当前交付。
-
-公共核心区分 platform_name、account_id、internal_sku、platform_product_identity；平台 UI/登录/selector 留在 Adapter/Executor/ShadowBot。Supply 全局共享，Commitment 按平台观测并在日期/单位/scope/去重条件成立时汇总，Exposure 平台独立。第二平台前完成组合层设计，不提前建设跨平台原子事务。
+1. **运维通知与诊断钩子**：保留 `AgentInterventionHook` 与只读诊断查询，确定性恢复不依赖外部消费者在线。
+2. **P3 子系统双向接口（面向 `farm-assistant-foundation-poc` 及远期小程序）**：
+   - **上行供数接口（Read Facade）**：基于 `app/services/*` 结构化 DTO 返回多平台销量承诺、商品价格/上下架/可售量、共享供给与结余、历史日结、实物库存余额，并携带观察时间、新鲜度、可信度/健康等级（S0–S4）与来源引用；
+   - **下行指令接口（Command Intake Facade）**：接收主项目派发的改价、上下架与可售量指令，绑定调用方主体、`origin`、`idempotency_key` 与 `expected_old`，统一经由既有业务校验、持久交接、`TaskExecutionCoordinator`、UIA 执行器与 `UNKNOWN / RECONCILE` 安全链执行并返回终态回执，禁止直写 DB/Queue 或绕过写前核对。
+3. **多平台组合原则**：公共核心仅区分 `platform_name`、`internal_sku`、`platform_product_identity`（`account_id` 不作为公共维度）；平台 UI、登录与控件树留在各自 UIA Adapter/Executor。Supply 与 Carryover 农场全局共享只算一次，Commitment 按平台与覆盖区间观测/汇总，Exposure 与历史 Closing 分平台独立运行，不提前建设复杂跨平台分配器或分布式事务。

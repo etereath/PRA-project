@@ -1,0 +1,12 @@
+{
+  "platforms": {
+    "mayi": "displayed",
+    "xunmeng": "今日",
+    "jincheng": "今日送货"
+  },
+  "output": "../data/uia_sales",
+  "timeout_seconds": 90,
+  "interval_minutes": 30,
+  "start_time": "00:00",
+  "end_time": "23:59"
+}

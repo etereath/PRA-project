@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
+from app.adapters.jincheng_order import JinchengOrderReadOnlyAdapter
 from app.adapters.mayi_huatuan_order import (
     MayiHuatuanOrderReadOnlyAdapter,
 )
@@ -35,7 +36,7 @@ class ParentAutomationHandler(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class OrderScanHandler:
-    adapter: MayiHuatuanOrderReadOnlyAdapter
+    adapter: MayiHuatuanOrderReadOnlyAdapter | JinchengOrderReadOnlyAdapter
     importer: OrderObservationImporter
     mappings_provider: Callable[[], CompiledProductMappings]
     batch_id_factory: Callable[[AutomationRun], str]

@@ -24,6 +24,7 @@ dev = [
 ]
 
 [project.scripts]
+pra-sales-recorder = "app.uia_sales_recorder:main"
 pra = "app.cli:main"
 "pra-mvp" = "app.cli:main"
 

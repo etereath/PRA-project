@@ -1,8 +1,7 @@
 # PRA 当前业务合同
 
-角色：Canonical / Accepted Business Baseline。承接 PR #43 G1 与 PR #45 G2；本文定义目标业务，不宣称功能已实现。
-当前实现见[实现责任图](rebaseline/task13_6_current_implementation_map.md)，当前阶段与验收见[状态页](project_current_status.md)。
-来源：[G1 评审](reports/task13_6_1_g1_business_baseline_review_20260906.md)、[Owner Closure](rebaseline/task13_6_business_decision_closure.md)及 Task 13.6-3 用户明确交接；旧候选版本保留在固定 Git SHA。
+角色：Canonical / Accepted Business Baseline。本文定义鲜切花经营观察、供给核算、人工/上游受控决策、确定性执行与历史日结的业务主语义；产品规模、单账号简化、全面去影刀迁 UIA 及外部主系统边界优先见 [Owner Product Boundary](owner_product_boundary.md)，阶段进度见 [当前状态](project_current_status.md)。
+历史来源：[G1 评审](reports/task13_6_1_g1_business_baseline_review_20260906.md)、[归档 Owner Closure](archive/task13_6_rebaseline/task13_6_business_decision_closure.md) 及 2026-12-06 P0 路线裁决。
 
 ## 1. PRA 当前产品定位
 
@@ -17,7 +16,7 @@ PRA 是面向鲜切花预测性销售的经营观察与受控执行系统。
 5. 执行结果、异常、人工平台修改和重新观察回到经营状态；
 6. 保存足够的历史观察、人工决定和执行结果，为未来 Agent 决策与研究提供可信材料。
 
-当前 Sales Controller 是 **人类管理者**。未来 Agent 优先替换或辅助“决策来源”，不能绕过确定性业务校验、授权、执行、回读与恢复基础设施。
+当前 Sales Controller 是通过 `Operations Web` 工作的 **人类管理者**；在多平台纯 UIA 闭环稳定运行后，PRA 将作为 [`farm-assistant-foundation-poc`](https://github.com/etereath/farm-assistant-foundation-poc) 的子系统，向上提供可信经营数据并向下承接主项目派发的改价/上下架/可售量指令。无论决策来自网页端人工还是上游主项目/未来 Agent，都只替换“决策发起源”，**绝不能绕过确定性业务校验、持久交接、写前读取比对、UIA 执行、写后回读与恢复基础设施**。
 
 ## 2. 当前经营主闭环
 
@@ -324,13 +323,11 @@ page_unit_price = order_transaction_amount / order_qty
 
 如果未来平台金额语义改变，例如引入无法由页面单价和数量解释的订单级折扣，再重新验证此派生关系。
 
-### 11.3 `purchase_sequence` 是当前明确实现缺口
+### 11.3 `purchase_sequence` 与零退款卡片语义
 
-`order_created_at` 已在现有 Adapter、Importer 和订单事实中持久化。
+`order_created_at` 与页面可见的买家“第 N 次购买”（`purchase_sequence`，可空正整数；无法可靠解析时保持 `None` 而非伪造）均已在 Schema v20 的 UIA Order Reader、`OrderObservationImporter` 及正式订单事实表中持久化。
 
-平台页面可见“第 N 次购买”，但当前 Worker、Importer 和正式订单事实没有持久化 `purchase_sequence`。
-
-现有 `occurrence_no` 只是同一 observation batch 内相同订单指纹真实重复行的多重集合序号，不是买家的第 N 次购买，不能替代 `purchase_sequence` 或推导复购率。
+现有 `occurrence_no` 仅表示同一 observation batch 内相同订单指纹真实重复行的多重集合序号，不代表买家复购次数，不得与 `purchase_sequence` 混用。已全额退款且数量/金额为 0 的订单卡片不混入正数量成交行，单独保存在同一哈希绑定批次的 `zero_refund_items` 元数据中供日结核对与展示。
 
 ## 12. Closing 失败、重试与维护边界
 
@@ -429,44 +426,21 @@ PRA 不能假设自己是唯一写入者。
 在写入前重新读取真实页面并比较该原价格，不一致即停止且不写，写入后仍须回读确认。原价格
 缺失时不得创建或授权改价。上下架状态、映射、未决写入、权限和其他既有门禁不因此放宽。
 
-## 17. 多平台方向
+## 17. 多平台组合与纯 UIA 执行边界
 
-- Supply 是农场/商品层共享经营事实，不复制成“每个平台各自一份真实库存”；
-- Current Sales Commitment 按平台观察，再在日期、范围、单位和去重条件明确时用于全局经营判断；
-- Exposure 是平台特定经营状态，不能把平台 Exposure 直接相加当成销量；
-- cutoff、订单页 rollover、CurrentTradeDaySalesObservation 等 provider、写动作能力都属于 Platform Capability；
-- 当前不建设复杂 Exposure Allocator、跨平台原子事务或分布式消息系统；
-- 第二平台正式接入前需要独立跨平台架构 gate。
+- **共享供给与独立暴露**：Supply 与 Carryover 是农场/商品层共享经营事实，相同日期/商品/单位只算一次，不按平台复制实物库存；Platform Exposure 是各平台独立的销售暴露上限，由人工（或受控上游指令）分平台设定，不相加当作销量，也不以实物库存硬封顶。
+- **分平台承诺与独立日结**：Current Sales Commitment 按平台各自 `TimePolicy` 与实际覆盖区间观察并展示，仅在口径/范围/去重条件成立时汇总（缺失平台如实标注未知，不补零）；Daily Sales Closing 按平台/经营日独立完成、锁定并核扣实物库存差额。
+- **全面原生 Windows UIA 与平台副作用防御**：各平台（蚂蚁花团、锦成、寻梦等）的只读采集与写操作（`UPDATE_PRICE`、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE`、`RECONCILE`）统一采用原生 Windows UIA 并共用跨进程桌面互斥锁，彻底退出影刀依赖；各平台 Executor 必须显式隔离平台表单副作用（如锦成供货价与平台售价/结算价分离、寻梦补货自动触发上架及同页代卖字段）。
+- **克制复杂度**：不建设复杂自动 Exposure Allocator、跨平台分布式事务或通用插件 DSL。
 
-## 18. Agent 与 Task 14
+## 18. 与主项目 `farm-assistant-foundation-poc` 的子系统协同及集成冻结
 
-Task 14 采用两条并行工作线：
-
-### 14-A Integrated Acceptance & Freeze
-
-负责：
-
-- 多品种、多动作；
-- 阻塞恢复；
-- UNKNOWN / RECONCILE；
-- provider rollover；
-- 正式授权；
-- 版本冻结与运维门禁。
-
-### 14-B Agent Intervention / Ops Agent
-
-首版负责：
-
-- 诊断；
-- 运行状态解释；
-- Incident / Observation Health 辅助；
-- 受控工具调用。
-
-首版不直接成为自动销售 Controller。
-
-两条线可以并行实现，但真实接入前必须经过共同 integration gate。Agent 不得绕过确定性校验、授权、执行、回读和恢复基础设施；确定性 recovery 不能依赖 Agent 在线。
-
-旧 `AgentIntent / Agent Task Adapter` 为历史设计。G2 已给出 Task 14-B 受控只读/风险中性 facade 边界，见[目标职责](rebaseline/task13_6_target_responsibility_and_gap_matrix.md)。
+1. **P2 Web 端集成稳定与版本冻结（原 14-A 演进）**：在纯 UIA 底座上跑通多品种、多平台读写动作、跨日采集、自然日结扣账、阻塞/重启恢复、`UNKNOWN / RECONCILE` 与桌面互斥，在 `Operations Web` 达到日常稳定运行并完成版本冻结。
+2. **P3 主项目双向协同契约**：PRA 稳定运行后作为 `farm-assistant-foundation-poc` 的领域子系统，通过无状态服务端 JSON API（服务端鉴权 + 幂等键）提供两类标准能力：
+   - **上行供数（Data Provider）**：输出各平台实时销量、商品价格/上下架/可售量、共享供给与结余、历史日结、实物库存余额，以及观察时间、新鲜度、健康度（S0–S4）与执行回执；
+   - **下行指令承接（Command Executor）**：接收主项目派发的改价、上下架与可售量指令，显式记录来源（`origin`）与幂等键，**100% 经由既有业务校验、持久交接、`TaskExecutionCoordinator`、UIA 写前比对/执行/独立回读与 `UNKNOWN` 恢复链落地**；确定性恢复不依赖外部主项目或 Agent 实时在线。
+3. **运维诊断辅助（原 14-B 边界保留）**：诊断与健康解释接口保持只读/风险中性，不取代确定性恢复 owner。
+4. **远期微信小程序（P4）**：待 Web 端与主项目联动长期稳定后，复用同一套后端服务与 API 边界按需接入。
 
 ## 19. 与旧 Settlement / Summary 的关系
 
@@ -590,13 +564,13 @@ PRA 将 Exposure 100 → 150，随后平台显示 142。
 | 对象 | 本轮合同接受时的 current authority | 目标 authority / 允许写入口 | 运行期读取、版本与历史边界 | 默认最大 blocker 作用域 |
 |---|---|---|---|---|
 | Product Master / internal SKU | `products.xlsx`；库存字段不再具有实物库存权威 | 13.7-2B 经显式 cutover 后为 Runtime DB；只允许版本化的管理 Service、受控 bootstrap/import 写入 | 全部正式 Runtime consumers 在 cutover gate 后统一读同一 DB snapshot/version；工作簿退为受控离线例外，不作隐式 fallback | 单 SKU 全动作；只有已证明的 Runtime 根本故障才可按 GQB-3 扩大 |
-| Platform Product Mapping | `platform_mappings.xlsx` 的编译结果 | 13.7-2B 经显式 cutover 后为 Runtime DB；只允许版本化管理 Service 或受控 import 写入 | 绑定 `platform_name + account_id + platform_product_identity + internal_sku`、status、半开有效期与 mapping snapshot digest；旧工作簿和 ShadowBot JSON 不作 fallback | 对应 platform/account 的具体 identity、候选 SKU 与 action；不得默认传播至整个平台或其他账号 |
+| Platform Product Mapping | `platform_mappings.xlsx` 的编译结果 | 13.7-2B 经显式 cutover 后为 Runtime DB；只允许版本化管理 Service 或受控 import 写入 | 公共经营身份仅绑定 `platform_name + platform_product_identity → internal_sku`、status、半开有效期与相关 mapping identity/IDs（现有 `account_id` 仅为内部兼容字段，不作公共经营或 blocker 维度）；旧工作簿不作 fallback | 对应平台的具体商品 identity、候选 SKU 与 action；不得默认传播至整个平台 |
 | Price Rules | `price_rules.xlsx` | 本阶段继续由既有 Web/受控文件入口写工作簿；不随 Product/Mapping 迁库 | 每次评估/生成 Task 绑定规范化规则集 digest、加载时间与来源；既有 Task 保留当时 digest，不被后改规则静默重解释 | 依赖该规则的 Task/SKU/action；单条规则损坏不是 Global Queue Blocker |
 | Listing Rules | `listing_rules.xlsx` | 本阶段继续由既有 Web/受控文件入口写工作簿；不随 Product/Mapping 迁库 | 与 Price Rules 相同；未来若迁 DB，必须另做 shadow compare 与 explicit cutover | 依赖该规则的 Task/SKU/action；不机械阻断人工风险降低动作 |
 | Physical Inventory | 既有 Runtime DB inventory ledger | 仅既有 Inventory Application / ledger 事务入口 | Product Master 不保存或复制 current balance；新增 SKU 的缺失余额表示 `NOT_INITIALIZED`，初始化和入库是独立、有 actor/source/idempotency 的库存事实 | 只阻断实际依赖实物库存的动作；不得无关阻断 UPDATE_PRICE |
 | Platform Observation | Runtime 中 immutable evidence；current projection 只是其派生当前视图 | READ_ONLY Adapter → Importer 写 immutable evidence；selector/qualification 只能派生，不改写原证据 | 每项 current fact 必须保留 provider、时间、scope、identity、mapping/capability version 与 source refs/digests；更新事实替换 current，不删除历史 | 缺失只阻断受影响 identity/action；platform/account 级 blindness 满足 GQB-2 时才可扩大 |
 | Human one-shot Decision | 最新有效、具 scope/TTL/完成条件的 Intent/Task 决定记录 | Human / Operations Web 先记录决定；final platform authorization 是后续独立动作 | 决定不是平台事实；外部变化或合格新观察可使旧决定 completed/stale/terminal，历史仍保留 | Task 或 SKU+action；已跨副作用边界时只保留收口所需最小锁 |
-| ShadowBot identity mapping JSON | 当前 Executor 的本地定位配置 | Product/Mapping cutover 后必须由 Runtime authority generation 生成/同步为 derived execution locator；部署流程只可补充 UI-only 定位字段 | artifact 必须绑定 authority/mapping generation、identity 与自身 digest；不得独立维护业务映射、成为 Product/Mapping authority 或提供 fallback | 单目标 identity；只有系统性无法确认账号/目标或防止重复副作用时才可按 GQB-4 扩大 |
+| 平台执行定位配置（UIA / 过渡期 Executor） | 早期本地静态定位配置 | 由 Runtime authority generation 派生或校验目标商品定位信息；平台 Adapter/Executor 只维护 UI 控件语义 | 绑定平台商品身份与当前有效映射，不得独立充当 Product/Mapping authority 或隐式 fallback；P1 完成后影刀定位文件随宿主一并退役 | 单目标商品 identity；无法唯一定位目标窗口或商品时在提交前 zero-write 失败 |
 
 Product/Mapping cutover 顺序固定为：`backup → additive schema → import → shadow compare → 枚举全部正式 Runtime consumers → explicit authority switch → 全部正式 consumers 同 gate 切读 → old source 退为受控例外`。正式 consumers 指任何参与正常经营的 Product/Mapping 读取路径；当前已知类别包括 Web/Manual Task、Authorization、Automation/Product Observation、Order mapping、Task generation，以及 Queue/Executor/Importer、Emergency、Workflow、business-rule evaluation 中实际依赖这些事实的部分。2B 开工必须逐项把 direct reader 标为 `CUTOVER`，或标为不参与正常运行的 `OFFLINE/IMPORT/EXPORT/DIAGNOSTIC EXCEPTION`；切换后正式路径不得依赖 `PRA_PRODUCTS_WORKBOOK`、`PRA_PLATFORM_MAPPINGS_WORKBOOK` 或其它旧工作簿入口，也不得隐式 fallback。
 
@@ -606,15 +580,13 @@ Product/Mapping cutover 顺序固定为：`backup → additive schema → import
 
 Price/Listing Rules 在 13.7-2B/2C/2D 期间继续保持工作簿 authority。规范化规则集 digest 必须覆盖会影响结果的有效行、优先级和字段；source path 只作定位，不能代替 digest。若未来迁入 DB，另行执行版本化导入、shadow compare、显式切换与整体读入口切换，不与 Product/Mapping cutover 隐式捆绑。
 
-### 23.2 Account 与平台商品身份
+### 23.2 单受控账号边界与平台商品身份
 
-`configured/target account_id` 是经营目标账号的稳定、非机密、显式标识，由负责人/受控部署配置在 Product/Mapping cutover 前赋值；不得从 `platform_name`、窗口标题、`execution_profile`、登录显示文本或 applet URI 推断。当前单账号实现尚无该字段，不得用 platform 名伪造，也不得把“当前只有一个账号”当作实际会话证明。
+按 [Owner Product Boundary](owner_product_boundary.md) 裁决，一个 PRA 部署实例中每个平台只使用一个受控经营账号：
 
-`active session/account binding evidence` 是 Adapter/Executor/受控部署登录链对当前平台会话属于哪个账号的可验证证明，与 target account 配置是两个对象。真实写发布前两者必须匹配；authorization/execution identity evidence 必须绑定 `platform_name + target account_id + internal_sku + platform_product_identity + authority/mapping generation + locator artifact digest + session binding ref/digest`。公共 evidence 只保留非敏感 ref/digest 与判定，不记录凭据、完整登录材料或敏感账号数据。无法证明 session binding 或发现 mismatch 时，按 GQB-4 阻止受影响 platform/account 的全部新写（包括可能写错目标的 SET_OFFLINE），但保留安全的 READ_ONLY identity calibration/diagnostics，且不得冻结无关账号。
-
-Mapping 的当前唯一性按 `(platform_name, account_id, platform_product_identity_digest, effective interval)` 判断；同一时点一个平台商品 identity 最多 VERIFIED 到一个 `internal_sku`，一个 SKU 可以对应多个不同平台商品。有效期采用 `[effective_from, effective_to)`；`VERIFIED` 指向唯一 SKU，`UNMAPPED` 不指向 SKU，`AMBIGUOUS` 只保存候选集合且不得授权写，`DISABLED` 不参与当前解析。
-
-`platform_product_identity` 是 adapter 定义、版本化并规范化的 canonical JSON，至少含 `schema_version`、`identity_type` 与 `components`；有稳定平台商品 ID 时优先使用，当前蚂蚁页面无稳定 ID 时允许使用规范化商品名+等级。页面 `online/waiting` 是位置/状态，不进入商品身份；selector、坐标、窗口标题、applet URI 和凭据不得进入公共 identity。canonical JSON 的 SHA-256 是 `platform_product_identity_digest`，原始显示文本可作为 evidence 保存但不参与隐式 fallback。
+- **不建设公共账号与会话证明体系**：不要求配置公共经营 `account_id`，不建设 `active session/account binding`、`page identity proof` 或同平台多账号隔离；现有表中的 `account_id` 仅作为内部兼容实现字段保留，不进入业务规则、qualification 或外部接口。
+- **平台商品身份唯一性**：按 `(platform_name, platform_product_identity_digest, effective interval)` 判断（兼容存储层内部固定默认账号值）；同一时点一个平台商品 identity 最多 `VERIFIED` 到一个 `internal_sku`，一个 SKU 可对应多个不同平台规格或平台商品。有效期采用 `[effective_from, effective_to)`；`VERIFIED` 指向唯一 SKU，`UNMAPPED` 不指向 SKU，`AMBIGUOUS` 只保存候选集合且禁止授权写，`DISABLED` 不参与可执行解析。
+- **`platform_product_identity` 规范**：由平台 Adapter 定义的版本化 canonical JSON（含 `schema_version`、`identity_type` 与 `components`）；有稳定平台商品 ID 时优先使用，无稳定 ID 时使用规范化商品名+等级/规格。页面 `online/waiting` 列表位置属于状态而非身份；selector、坐标、窗口标题、applet URI 与凭据严禁进入公共 identity。
 
 ### 23.3 Qualified Observation 公共合同
 

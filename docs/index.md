@@ -1,52 +1,50 @@
-# PRA 文档索引与权威角色
+# PRA 文档索引与角色路由
 
-本页仅维护文档路径、主题和角色，不保存项目进度、验收结论或当前待办。项目进度统一见[当前状态](project_current_status.md)。
+本页仅维护现役文档路径、主题与权威角色，**不复制项目进度、验收结论或待办清单**。实时阶段与分平台能力状态统一见 [当前状态](project_current_status.md)。
 
-## 项目主文档
+---
 
-| 主题 | 文档 | 角色 |
+## 1. 核心权威文档（Canonical）
+
+| 主题 | 文档路径 | 权威角色 |
 |---|---|---|
-| 项目进度与验证状态 | [当前状态](project_current_status.md) | 唯一进度页 |
-| 产品目标与路线 | [产品与路线图](project_overview.md) | 产品定义 |
-| 业务定义 | [业务合同](business_contract.md) | 业务主定义 |
-| 实现责任与调用关系 | [实现责任图](rebaseline/task13_6_current_implementation_map.md) | 指定 SHA 的实现事实 |
-| 目标职责与缺口 | [目标职责 / gap / IG-01～11](rebaseline/task13_6_target_responsibility_and_gap_matrix.md) | 目标架构 |
-| Agent 工作入口 | [AGENTS](../AGENTS.md) | 硬边界、权限与最小入口 |
-| 开发范围与投入判断 | [开发范围与效率治理](pra_development_scope_and_efficiency_governance.md) | WHY / WHEN |
-| 开发执行步骤 | [开发执行参考](development_workflow.md) | HOW |
+| Agent 根级入口与硬红线 | [AGENTS.md](../AGENTS.md) / [`.codex/config.toml`](../.codex/config.toml) | 权限门禁、验证预算与最小启动入口 |
+| 产品规模、单账号与路线硬边界 | [Owner Product Boundary](owner_product_boundary.md) | 最高优先级产品裁决（覆盖历史冲突条款） |
+| 实时阶段与分平台能力看板 | [当前状态](project_current_status.md) | 唯一进度与状态维护页 |
+| 产品总览与 P0→P4 主路线图 | [产品定位与主路线图](project_overview.md) | 阶段演进与外部生态定位 |
+| 业务语义与数据权威 | [当前业务合同](business_contract.md) | 供给、销量承诺、Exposure、跨日日结与恢复语义 |
+| 跨 Agent 架构与 UIA 开发规范 | [多 Agent 开发规格说明](agent_development_spec.md) | 三层解耦、纯 UIA 读写契约、多 Agent 并行与子项目接口准则 |
+| 模块职责与架构交接矩阵 | [目标职责与架构矩阵](rebaseline/task13_6_target_responsibility_and_gap_matrix.md) | 组件宿主、IG 门槛与权威切换原则 |
+| 开发范围与文档防膨胀治理 | [开发范围与效率治理](pra_development_scope_and_efficiency_governance.md) | WHY / WHEN（复杂度预算、门禁时机、文档 SSOT 规则） |
+| 日常开发、验证与提交流程 | [开发执行参考](development_workflow.md) | HOW（接口适配、跨平台检查、定向测试、编码校验） |
 
-## 实现与运维参考
+---
 
-- [核心 wheel / ShadowBot 部署](core_wheel_shadowbot_deployment.md)
-- [环境变量](runtime_environment_variables.md)、[Core CI](core_ci.md)
-- [Queue / Worker 运维](shadowbot_file_queue_operations.md)、[上下架集成](shadowbot_listing_status_integration.md)
-- [DB 库存输入及迁移背景](product_inventory_input_spec.md)、[SQLite 并发](sqlite_concurrency.md)
-- [通知 Outbox](notification_outbox.md)、[Mobile Review token](mobile_review_token_spec.md)
-- [业务规则评估框架](business_rule_evaluation_framework.md)
-- [产能输入](capacity_plan_input_spec.md)、[冷库输入](cold_storage_input_spec.md)
+## 2. 现役实施计划与平台探索依据
 
-## 任务计划与证据目录
+- [P1 实施主计划：全面去影刀迁 UIA 与多平台读写并行开发](plans/p1_uia_migration_and_multiplatform_plan.md) —— 当前唯一现役施工主计划
+- [锦成供应商平台 UIA 探索报告](reports/jincheng_platform_discovery_20261005.md) —— 锦成 E01～E22 页面结构、扫描耗时与多价格口径依据
+- [寻梦供应商平台 UIA 探索报告](reports/xunmeng_platform_discovery_20261005.md) —— 寻梦 X01～X24 页面结构、场次订单与库存/代卖面板依据
+- [UIA 与影刀选型对比报告](reports/uia_vs_shadowbot_comparison_20261005.md) —— 全面迁移至原生 Windows UIA 的工程决策依据
+- [独立跨平台 UIA 销售采样说明](uia_sales_recorder.md) —— `pra-sales-recorder` 命令行、桌面互斥与本地快照格式说明
 
-- [13.7-1 RM0 受控真实平台验收准备](reports/task13_7_1_rm0_controlled_real_machine_preparation_20260907.md)：环境检查、blocker、RM1 步骤与证据模板
-- [13.7-1 已满足目标确认与授权回执](reports/task13_7_1_p2_authorization_receipts_20260907.md)：P2 修复报告
-- [13.7-1 人工终态收口](reports/task13_7_1_p1_human_resolution_20260907.md)：P1 修复报告
-- [13.7-1 人工改价实现、迁移和隔离验证](reports/task13_7_1_human_update_price_20260907.md)：首版实现报告
-- [13.7 首条人工改价纵向切片计划](plans/task13_7_human_update_price_vertical_slice.md)、[开发 Goal](plans/task13_7_first_slice_codex_goal.md)
-- [13.6-3 计划](plans/task13_6_3_canonical_entrypoint_convergence.md)
-- [13.6-3 原始问答、外部测试反馈与修订记录](reports/task13_6_3_canonical_entrypoint_and_cold_start_20260906.md)
-- [G1 Gate](reports/task13_6_1_g1_business_baseline_review_20260906.md)
-- [G2 Gate](reports/task13_6_2_g2_architecture_handoff_review_20260906.md)、[增量 G2 Gate](reports/task13_6_2_g2_incremental_parallel_absorption_review_20260906.md)
-- [文档迁移与来源映射](rebaseline/task13_6_document_authority_inventory.md)
+---
 
-## 历史与归档目录
+## 3. 工程、安全与运维参考
 
-| 材料 | 文档角色 |
+- **CI 与测试门禁**：[Core CI 说明](core_ci.md) | [系统冒烟测试](system_smoke_test.md) | [指定 SHA 历史实现映射](rebaseline/task13_6_current_implementation_map.md)
+- **运行时与存储**：[运行环境变量](runtime_environment_variables.md) | [SQLite 并发与事务](sqlite_concurrency.md) | [Web 安全边界矩阵](web_security_boundary_matrix.md) | [Web 中文化与展示规范](web_localization_display_spec.md)
+- **通知与移动复核**：[通知 Outbox](notification_outbox.md) | [Mobile Review Token 规范](mobile_review_token_spec.md) | [移动复核原子事务](mobile_review_atomic_transaction.md)
+- **规则与主数据输入**：[库存输入与权威说明](product_inventory_input_spec.md) | [价格规则输入](price_rule_input_spec.md) | [上下架规则输入](listing_rule_input_spec.md) | [业务规则评估框架](business_rule_evaluation_framework.md) | [规则脚本开发指南](business_rule_script_development_guide.md) | [产能计划输入](capacity_plan_input_spec.md) | [冷库输入](cold_storage_input_spec.md)
+- **UI 列表与可复用经验**：[任务 12/13 列表加载与安全经验](shadowbot_task12_task13_reusable_lessons.md) | [任务 12 可复用资产](task12_reusable_assets.md)
+- **P1 过渡期保留（UIA 写切流后退役）**：[核心 wheel 与部署边界](core_wheel_shadowbot_deployment.md) | [文件队列运行手册](shadowbot_file_queue_operations.md) | [价格快照与改价对接](shadowbot_listing_status_integration.md) | [人工可读报告模块](shadowbot_markdown_report.md)
+
+---
+
+## 4. 历史报告、锁定证据与归档目录
+
+| 目录 / 范围 | 角色与读取规则 |
 |---|---|
-| `docs/plans/task13_5_*`、Issue #20、PR #39 | 历史计划与候选设计 |
-| `docs/reports/task13_5_*`、`docs/evidence/**`、Task12/13 evidence | 绑定版本、环境与范围的原始验证材料 |
-| G1 Closure、Open Decision Register、旧 G1 候选入口 | 决策历史 |
-| [平行吸收补充](rebaseline/task13_6_parallel_analysis_absorption_addendum.md)、PR #44 | 历史分析与来源材料 |
-| [旧业务规范](business_decision_spec.md)、[旧 Agent 入口](ai_agent_integration_spec.md)、`doc/project_overview.md` | 历史定义与转向入口 |
-| [Archive](archive/README.md) | 原样归档证据 |
-
-其他 `docs/*.md` 的主题与角色见相应文件和迁移表。[旧版完整索引](https://github.com/etereath/PRA-project/blob/08041bfe25a7f31f032564a2abca35e5eb5f5330/docs/index.md)仅用于历史导航；历史材料不自动成为现役规则。
+| `docs/evidence/task12/**`、`docs/evidence/task13/**`、`docs/reports/artifacts/task11/**` | Core CI 哈希锁定的脱敏实机验收证据，**严禁移动路径或修改任何字节** |
+| `docs/reports/task12_*`、`task13_*`、`task13_6_*`、`task13_7_1_*` | 各历史阶段绑定固定 SHA 的验收与修复报告，按历史事实保留，不代表当前待办 |
+| [历史归档目录（`docs/archive/`）](archive/README.md) | 已退役方案、旧根目录/`doc/` 遗留文件、Task 13.5 停止计划及 13.6/13.7 过程文档；常规开发默认不读取 |

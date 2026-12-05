@@ -1,5 +1,8 @@
 # 核心 wheel 与 ShadowBot 独立部署
 
+> [!WARNING]
+> **P1 过渡期保留说明**：核心 wheel 发行物边界与打包审计规则（`verify_packaging.py`）长期有效；其中涉及 ShadowBot 应用目录与 `selectorsV2.xml` 的部分仅服务于历史门禁与 P1 切换前收尾，P1 完成纯 Windows UIA 写执行器迁移后正式退役影刀宿主依赖，禁止新增影刀功能耦合。
+
 本文档定义两套发行物的边界。核心 wheel 用于 PRA 运行态服务；ShadowBot 使用仓库中的独立源码和同步脚本部署到 Windows 影刀应用目录。ShadowBot 不默认进入核心 wheel，也不从核心 wheel 反向加载未安装的仓库源码。
 
 ## 1. 发行物边界

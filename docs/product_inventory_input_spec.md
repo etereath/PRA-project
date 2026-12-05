@@ -5,8 +5,8 @@
 > 状态说明（2026-08-12）：本文主体记录 13.5-7D 权威切换前的历史工作簿行为，仅用于
 > 迁移盘点和回归。7D 切换完成后，Runtime DB 库存余额与不可变流水是唯一真实库存权威；
 > `products.xlsx.current_stock` 只作为一次性 bootstrap 输入和历史只读快照，不再是日常
-> 编辑字段。正式切换合同见
-> [13.5-7 施工计划 6.1](plans/task13_5_7_web_rewrite_construction_plan.md#61-数据库真实库存)。
+> 编辑字段。历史切换合同归档于
+> [13.5-7 施工计划 6.1](archive/task13_5_stopped/task13_5_7_web_rewrite_construction_plan.md#61-数据库真实库存)。
 
 ## 切换前定位
 

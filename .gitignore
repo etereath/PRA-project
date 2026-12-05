@@ -8,6 +8,8 @@ scripts/local_env.ps1
 shadowbot/test2/shadowbot_worker_config.json
 
 data/runtime/
+data/uia_sales/
+uia_sales.local.json
 *.sqlite3
 *.db
 
@@ -23,7 +25,11 @@ dist/
 .tmp_shadowbot_executor_tests/
 test_runtime_tmp/
 
-# Local test artifacts and disposable workbook snapshots
+# Local test artifacts, local archive, and disposable worktrees/snapshots
+.archive/
+.worktrees/
+.codex_tmp/
+.tmp-tests/
 .tmp/
 .tmp_*/
 *_backup_before_*.xlsx

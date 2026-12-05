@@ -36,7 +36,7 @@ def _load_login_classifier():
             isinstance(node, ast.Assign)
             and any(
                 isinstance(target, ast.Name)
-                and target.id in wanted_constants
+                and (target.id in wanted_constants or target.id.startswith("MAYI_LOGIN_"))
                 for target in node.targets
             )
         )
@@ -64,6 +64,17 @@ def test_login_page_is_classified_from_account_and_password_placeholders():
 
     assert required is True
     assert markers == ["请输入您的账号", "请输入您的密码"]
+
+
+def test_new_mayi_login_page_is_classified_for_both_account_types():
+    classify = _load_login_classifier()["_login_required_from_labels"]
+    for role in ("当前登录：供应商主账号", "当前登录：员工账号"):
+        required, markers = classify(
+            ["欢迎使用蚂蚁花团供应商端", role, "请输入登录手机号", "请输入登录密码", "登录供应商端"]
+        )
+        assert required is True
+        assert markers == [role, "请输入登录手机号", "请输入登录密码", "登录供应商端"]
+    assert classify(["商品管理", "员工账号", "登录供应商端"]) == (False, [])
 
 
 def test_normal_page_is_not_classified_as_login_required():

@@ -1,77 +1,58 @@
-# AGENTS.md — PRA 项目工作指令
+# AGENTS.md — PRA 项目统一工作指令
 
-PRA 是家庭农场内部使用的鲜切花经营观察、人工决策、可靠执行与恢复系统。当前 Controller 是 Human；当前 Operations Web 属于过渡管理界面，目标正式外部入口为微信小程序 + PRA 后端 API。未来 Agent 仍经既有校验、授权、执行与恢复接口接入。
+PRA 是约 10 人规模家庭农场（实际管理者不超过 3 人）内部使用的鲜切花多平台经营观察、人工决策、原生 Windows UIA 确定性执行与异常恢复系统。
+**演进主线**：**P1** 平台读写与上下架操作由影刀彻底迁移至原生 Windows UIA，并并行推进多平台（蚂蚁花团、锦成、寻梦）接入 → **P2** 当前唯一人机入口 `Operations Web`（网页端）多平台上线稳定运行 → **P3** 作为 [`farm-assistant-foundation-poc`](https://github.com/etereath/farm-assistant-foundation-poc) 的领域子项目，向上提供可信经营数据、向下承接改价/上下架/可售量指令 → **P4** 长期稳定运行后再考虑微信小程序。
 
-## 入口与任务范围
+---
 
-1. 新会话先读取本文件、[Owner Product Boundary](docs/owner_product_boundary.md)、[当前状态](docs/project_current_status.md)和用户指定的目标文件或 PR / Issue，确认本轮目标与完成证据。
-2. 按任务核验 branch / worktree 和相关版本，保留已有改动；同一任务后续只读增量，复用内容未变的规则、源码和有效证据。
-3. 当前任务以用户指定对象为准。除非用户明确要求审核，否则开发 Agent 不运行全量项目审核；文档任务检查直接语义、引用与编码，代码整改检查原问题和直接回归，出现硬安全边界或真实依赖时才扩大。
+## 1. 会话入口与按需阅读
 
-以下材料按实际涉及内容读取，不是固定必读集：
+1. 新会话先读取本文件、[Owner Product Boundary](docs/owner_product_boundary.md)、[当前状态](docs/project_current_status.md) 以及用户指定的目标文件或任务，确认本轮交付目标与验证边界。
+2. 核验当前 branch / worktree 与已有改动，保留有效工作；同一会话内未发生变化的规则与源码不重复读取，也不把长文档全文回显到终端输出。
+3. 以用户指定范围为准：在授权的工作区代码与定向验证范围内端到端自主闭环完成任务，不因常规实现细节频繁停顿追问，也不擅自扩大为全仓审计或跨阶段施工。
 
-| 涉及内容 | 入口 |
+按实际涉及主题查阅唯一权威文档（默认**不读取** `docs/archive/` 与本地 `.archive/`，仅在用户明确点名或排查特定历史根因时查阅）：
+
+| 涉及主题 | 唯一权威入口 |
 |---|---|
-| 产品实际边界、部署规模、施工减法 | [Owner Product Boundary](docs/owner_product_boundary.md) |
-| 产品目标、路线 | [产品概览](docs/project_overview.md) |
-| 业务定义、数据权威 | [业务合同](docs/business_contract.md)；与较早企业化/多账号假设冲突时，以 Owner Product Boundary 为准 |
-| 既有实现、能力复用 | [实现责任图](docs/rebaseline/task13_6_current_implementation_map.md)及对应 SHA 源码 |
-| 跨模块 owner、IG、阶段职责 | [目标职责与缺口](docs/rebaseline/task13_6_target_responsibility_and_gap_matrix.md) |
-| WHY / WHEN：范围、投入与停止判断 | [开发范围与效率治理](docs/pra_development_scope_and_efficiency_governance.md)，按需读取相关节 |
-| HOW：接口适配、测试、CI 定位与交付步骤 | [开发执行参考](docs/development_workflow.md)，按需读取相关节 |
-| 其他主题 | [文档索引](docs/index.md)中对应条目 |
+| 产品规模、单账号简化、去影刀迁 UIA、主项目子系统定位 | [Owner Product Boundary](docs/owner_product_boundary.md) |
+| 阶段路线图（P0→P4）与交付出口 | [产品定位与主路线图](docs/project_overview.md) |
+| 业务语义、18:00/19:00 跨日日结、数据权威 | [当前业务合同](docs/business_contract.md) |
+| 三层解耦、纯 UIA 读写契约、多 Agent 并行与子项目接口 | [多 Agent 开发规格说明](docs/agent_development_spec.md) |
+| P1 去影刀与多平台读写并行施工批次 | [P1 实施主计划](docs/plans/p1_uia_migration_and_multiplatform_plan.md) |
+| 组件宿主、IG 门槛与权威切换规则 | [目标职责与架构矩阵](docs/rebaseline/task13_6_target_responsibility_and_gap_matrix.md) |
+| WHY / WHEN：范围判断、门禁时机与文档防膨胀规则 | [开发范围与效率治理](docs/pra_development_scope_and_efficiency_governance.md) |
+| HOW：接口适配、Linux/打包检查、定向测试与提交流程 | [开发执行参考](docs/development_workflow.md) |
+| 其他工程与平台探索资料 | [文档索引](docs/index.md) |
 
-`.archive/` 是人工或网页端参考归档，不作为 Codex 工作规范，默认不检索、不读取；仅用户当前明确点名时使用。Reviewer / Review Governance 材料不通过开发入口间接导入。
+---
 
-## 产品边界与复杂度预算（强制）
+## 2. 产品边界与架构硬约束（强制）
 
-- PRA 当前服务约 10 人的家庭农场，实际管理者不超过 3 人；不是 SaaS、多租户或企业通用平台。
-- 一个 PRA 部署实例中，每个平台只使用一个受控经营账号。现有 `account_id` 仅可作为兼容实现字段，不得继续扩散为经营 scope、qualification scope、Queue blocker scope、UI 配置或新的 session/page identity 能力。
-- 不建设 active session/account binding、page identity proof、企业 IAM、组织目录、复杂审批、Review owner 转交或值班 escalation，除非出现新的真实业务需求并得到负责人明确批准。
-- 不同平台由各自 Adapter / Executor / ShadowBot 流程隔离。真实写安全依赖商品读取、expected old 比较、执行和写后回读；页面/商品无法识别时应在副作用前失败，不新增一层页面认证系统。
-- 目标正式客户端为微信小程序；当前 Web 功能在小程序替代前继续保持适用认证和 CSRF 等保护，但不得扩成第二套长期企业身份系统。Runtime SQLite、file Queue、ShadowBot Worker 不直接暴露公网。
-- 新增表、字段、Service、状态机、Queue、blocker framework、认证层或兼容层前，必须写出当前家庭农场**不加它会发生的具体事故**，并说明现有 Task / operation / attempt / lock / v4/v5 / Worker / Importer / Review 能力为何不能承担。理论上的未来企业需求不构成扩建理由。
-- 用户决定、执行责任、当前平台事实、历史证据是四类不同对象。历史 side effect 可以保持 UNKNOWN，而旧 one-shot 当前责任已结束、当前事实合格、新经营决定继续；不得要求四者处处同时完美才允许经营继续。
+- **家庭农场规模减法**：每个销售平台在一个 PRA 实例中只使用一个受控经营账号。历史表中的 `account_id` 仅作内部兼容字段，严禁扩散为公共经营 scope、qualification 条件、blocker 维度或外部 API 参数；不建设 `active session/account binding`、页面身份证明、多租户、企业 IAM、Review 认领/转交或值班升级。
+- **三层职责解耦（兼容 P3 主项目与远期小程序）**：业务校验、鉴权主体、`idempotency_key`、状态转换与结果投影必须沉在 `app/services/*` 结构化 DTO 层；`app/operations_web/*` 只做薄 HTML 渲染与 Cookie/CSRF 转换，`app/adapters/*` 只负责平台 UIA 语义定位与原子读写交互。
+- **全面原生 Windows UIA 与桌面互斥**：禁止新增影刀（ShadowBot / `xbot` / `selectorsV2.xml`）业务耦合。所有只读扫描与写执行（`UPDATE_PRICE`、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE`、`RECONCILE`）统一走原生 Windows UIA 并共用跨进程桌面互斥锁与 kill-on-close 有界子进程；多 Agent / Subagent 可并行开发不同平台解析器与离线脱敏树单测，但**真机微信桌面窗口与正式 SQLite 库严禁并发操作**。
+- **克制抽象**：新增表、持久字段、常驻进程、Queue、状态机或扩大全局 blocker 前，必须指明“不加它在当前农场会发生什么具体事故”及“既有 `Task / Coordinator / Importer / write lock / Review` 为何不能承担”；无法证明则不施工。遇边界冲突显式提出 `BOUNDARY CONFLICT`。
+- **四类事实分离**：当前决定、执行责任、当前平台事实、历史证据分开建模；允许历史副作用保持 `UNKNOWN`，在确认旧执行已停止、旧请求已围栏隔离且取得停止后合格当前事实的前提下结束旧决定当前责任并继续新经营，严禁伪造历史成败。
 
-## 资源、读取与验证预算（强制）
+---
 
-- 按本轮实际交付目标选择证据。推送、归档、停止服务、状态更新和局部文字修改不得自动扩大为代码审计、全仓检查或完整验收；发现范围外问题时先记录并报告，不自行延长任务。
-- **运行任何全量回归前，必须先向用户申请并取得本轮明确授权；未获授权不得运行。** 全量回归包括未限定文件或 `-k` 范围的完整 pytest、完整系统冒烟、全仓 Ruff/Mypy/其他静态检查、完整跨平台或实机端到端矩阵，以及主动重新触发完整 CI。申请必须说明定向验证为何不足、预计范围与耗时、已有证据和新增证明价值。
-- 用户当前请求已经明确要求完整回归、完整测试、全量验收或完整 CI 时，视为对应验证授权已经取得，不得再次请求确认。该授权只覆盖用户实际要求的验证，不自动扩展到新的实机、部署或真实平台操作。
-- 用户授权推送后由 GitHub 自动触发的必需 CI 不需要再次申请；Agent 只能读取该次结果，不得自行重跑。同一 Head 的全量回归最多一次；再次运行必须有新变更或明确失败原因，并重新取得授权。
-- 默认只运行当前改动的直接测试与一级依赖。预计超过 4 个测试文件、项目测试量的 20% 或 2 分钟时，视为扩大验证范围并先申请授权。Schema、authority、真实写、授权、事务、并发、UNKNOWN、recovery 或公共持久合同等高风险改动所需证明超过预算时，必须申请扩大验证；未获授权可以完成实现和已授权的定向验证，但必须报告“完整验证待授权/待完成”，不得将定向结果描述为完整 Gate 的等价证明。单个失败用例默认最多重跑一次；不得用大量重复运行碰绿或证明偶发性。
-- 文档、状态页、历史分支归档和单纯推送默认不运行 pytest、Ruff 或系统冒烟。历史基线已有失败只记录，不自动修复；测试数量不是完成度指标。
-- 新增测试前必须说明对应生产风险、现有测试为何不足以及能否扩展既有 fixture。禁止为增加数量、重复相同状态转换、纯静态文案或历史恢复快照新增测试体系；页面文字若表达 Task 状态、当前责任方、授权结果、风险级别或操作者下一步，属于业务状态合同，可以使用既有测试体系覆盖。
-- 全局与当前项目规则每会话只加载一次；内容身份未变时不得重复读取，也不得把全文回显到工具输出。额外 worktree 先比较规则文件身份，相同时复用；不同时只按其实际管辖范围加载一次。
-- Git 和搜索默认只取 `status --short`、`diff --stat`、文件名及相关片段；成功日志只保留摘要，失败先取首个相关 traceback。禁止为证明“检查过”而输出完整大型文档、完整 PR 历史、完整 diff、重复进度或无关警告。
-- dirty worktree 默认只区分应提交业务文件、明显生成物和无法判断项；无法判断时集中询问一次，不开展跨分支全量比较。简单 Worker 停止默认只做“无活动任务 → 停止信号 → 确认 STOPPED → 清除信号”；只有用户明确要求生命周期验收时才扩展窗口、解释器、部署哈希和完整记录检查。
-- 同一 PR 或同一根因的反馈先一次性汇总为冻结清单，按优先级集中整改和一次性定向验证；不得仅追逐最新一条评论反复提交，除非新证据实际改变问题范围。
+## 3. 安全内核红线（不可削弱）
 
-## 工作原则
+- **真实平台写铁律**：所有人工或 P3 主项目派发的写指令必须绑定主体、精确商品身份、有效期与幂等键，经持久交接（durable handoff）后严格执行 **“写前实读 → 比较 `expected_old` → 单次动作提交 → 独立写后回读”**。定位歧义、焦点丢失或旧值不符必须在提交前 `zero-write` 失败；必须显式防御平台特有联动副作用（如蚂蚁员工模式校验、锦成供货价与平台售价分离、寻梦补货自动上架与同页代卖开关）。
+- **`UNKNOWN` 零猜测**：提交后回读异常一律归为 `UNKNOWN / NEEDS_RECONCILIATION`，严禁二次盲写或仅凭超时释放写锁；优先走唯一自动 `RECONCILE`，不足时按停止证明走管理员零写兜底。
+- **单一记账与权威**：Product Master、Platform Exposure（销售暴露，不受实物库存上限硬封顶）与 DB Physical Inventory 实物库存账本严格分离；19:00 `DailyClosingService._lock` 为按日结详细订单扣减实物库存的唯一销售入口，禁止恢复旧 20:00 Settlement/Summary 记账链；Observation S4 不继承 Emergency S4 自动下架权限。
+- **跨平台 CI 与零凭据泄漏**：新增代码须保证 `Linux Core` 导入安全（Windows 专属 API 延迟/受控导入）并通过 `MANIFEST.in` 与 `scripts/verify_packaging.py` 白名单审计；凭据、完整 Review Token URL、本地生产配置与真实 Runtime 数据严禁进入 Git 或公开日志。
 
-- 目标看最新用户裁决、Owner Product Boundary 与业务定义，实现看指定 SHA 源码，验证看相应范围和环境的证据。历史设计可修订，已确认的历史事实不改写。
-- 同时考虑业务可行性、安全正确性和维护成本。边界妨碍目标时，提出 BOUNDARY CONFLICT，说明证据、后果和最小替代方案；不静默扩权或增加旁路。
-- 跨组件非终态须明确 owner、下一步、触发、失败、重启与收尾；最终确认后的执行责任不能只留在页面、内存或审计日志。
-- 新增表、状态机或服务前说明具体事故与既有能力缺口，优先复用 v4/v5、Queue、Worker、Importer、Watchdog、Task、Review/Outbox 和库存 ledger。
-- 修改接口、DTO、状态或持久字段时，先查生产与测试调用处并同步适配。开发期默认定向验证；授权、事务、并发和恢复保留必要真实集成，不因父任务规模大就重做全系统验收。
-- 正式提交审核或交付前完成与改动风险直接对应的定向门禁；已有等效证据时不重复执行。全量回归、完整冒烟、全仓静态检查和主动 CI 重跑必须遵守上方用户授权门禁；不得因为“准备交付”自动扩大验证范围。
-- 小步修改、集中交付；读取局部 diff，正常日志只取摘要，失败再查相关细节。每个主题保留一个主要定义处，不为小修新增长报告或反复提交文档 SHA。
+---
 
-## 硬边界
+## 4. 验证预算、文档治理与交付纪律（强制）
 
-- 保留主体授权、精确范围、有效期、幂等与原子事务。真实写必须经过“写前读取 → 比较预期旧状态 → 执行 → 写后读取”；外部员工修改是正常经营事实，过时 one-shot 不默认写回。
-- UNKNOWN / NEEDS_RECONCILIATION 不得猜测成功或失败，也不得第二次猜测写；优先沿既有唯一 RECONCILE。自动恢复仍无法证明时，人工兜底可以基于“旧执行已停止、旧请求不会再次消费、停止后可信当前事实”结束旧 one-shot；不能仅凭超时释放写锁，也不能把当前事实倒推成历史写入结果。
-- PENDING 未授权 Task 不自动执行；后台只接管已有持久最终授权交接的对象。durable handoff 本身是必要安全能力，不因复杂度瘦身删除。
-- Observation S4 不继承 Emergency S4 下架权限；新旧业务 authority 不得同时针对同一事实扣减、生成计划或写入权威状态。
-- 当前公共商品身份区分 `platform_name`、`internal_sku`、`platform_product_identity`；UI、登录、selector 留在 Adapter / Executor / ShadowBot。`account_id` 不再作为新的公共经营维度。
-- 凭据、完整 Review token URL、本地生产配置与真实 Runtime 数据不得进入 Git、公开日志或公开证据。
-- 显式编码：普通文本 UTF-8，CSV/TSV UTF-8-SIG，bat ASCII + CRLF；写前检查占用，含中文文件每批写后回读并验证内容。终端显示不作为文件真值；历史原样 archive 和 hash-bound evidence 不为格式或编码整理而重写。
-
-## 权限、交付与收尾
-
-- 用户有效授权在会话内持续，授权范围内的正常步骤不反复确认。commit / push / PR 不等于 merge、结束 Draft、部署、真实 Runtime 或平台操作授权；不修改无关远端状态，不自行扩大权限。
-- 开发 Agent 默认只实施用户授权的开发任务；用户明确要求审核时才切换审核职责。按用户指定时机推送，文档修改本身不等于推送授权，现有 CI Gate 也不能自行绕过。
-- `docs/project_current_status.md` 只在阶段、范围、blocker、验收结论或其他会影响下一位开发者判断的事实发生**实质变化**时更新；不再要求每一次微小 push、纯文档 SHA 同步或 PR 正文刷新都重复改状态页。即时 Head、commit、CI 结果以 GitHub 为准。发生实质状态变化时仍必须在同一交付中同步状态页。
-- 结果只报告当前开发目标、修改、验证和直接限制，不自行宣告 P1 / P2 / Stage Goal 等审核结论。文件、测试、CI、实机及部署证据不互相替代。
-- 阶段与历史验收从状态页读取；不重开已完成阶段或套用旧施工限制。cold-start 仅用于明确安排的专项验收，不作为普通开发或文档修改的默认流程。
-- 本轮目标与适用验证完成后结束；未涉及的阶段验收、理论问题或无关 CI 失败，不扩张为本轮任务。
+- **全量回归门禁**：**运行任何全量回归前，必须先向用户说明理由、预计耗时并取得本轮明确授权；未获授权严禁运行。** 全量回归包括未限定范围的完整 `pytest`、全仓 `ruff`/静态检查、系统冒烟、真机跨平台端到端矩阵及主动重跑远端 CI（用户请求中已明确要求完整验证时直接复用该授权）。
+- **日常定向验证**：默认只运行直接受影响的测试文件与一级依赖（不超过 **4 个测试文件、总测试量 20% 或 2 分钟**）及目标文件 `ruff check`；涉及授权、事务、锁、日结或恢复时必须包含临时 SQLite 真实集成断言。单个失败用例修复前后默认最多各复跑一次，禁止重复运行碰绿。纯文档改动只做 UTF-8 编码回读、相对链接、`git diff --check` 与语义校验。
+- **文档防膨胀纪律**：
+  - `docs/project_current_status.md` 保持 <=100 行结构化看板，**仅在阶段、平台能力矩阵、blocker 或部署验收结论发生实质变化时就地更新**，不再为微小提交或纯文档整理机械改状态页；
+  - **严禁**在 `docs/plans/` 或状态页追加日记式多轮排错流水账；阶段收口后原过程计划移入 `docs/archive/`；
+  - **严禁**移动或修改 `docs/evidence/task12/**`、`docs/evidence/task13/**`、`docs/reports/artifacts/task11/**` 哈希锁定证据的原字节；
+  - 普通文本/Markdown/TOML 显式使用 UTF-8（无 BOM），CSV/TSV 使用 UTF-8-SIG，`.bat` 使用 ASCII + CRLF；含中文文件每批写后必须回读校验。
+- **权限与汇报**：本地修改与验证不等于 `git push`、PR 合并、正式库迁移或真机平台操作授权。汇报时结论先行、表达自然自包含（不夹杂未解释的内部推理缩写），如实区分代码单测、CI、隔离回放与实机运行证据，完成后即停止，不自行扩张无关任务。

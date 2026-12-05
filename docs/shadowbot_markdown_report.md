@@ -1,5 +1,8 @@
 # ShadowBot 人工可读 Markdown 报告模块
 
+> [!NOTE]
+> **历史与回归组件说明**：该模块用于生成结构化执行回执的人工可读摘要并由现有测试门禁覆盖；P1 迁移至纯 Windows UIA 后不再扩建影刀专用报告格式。
+
 `app.services.shadowbot_markdown_report` 以验收 JSON 为唯一事实来源，生成 UTF-8 编码的人工可读报告。模块只读输入 JSON，不读取或修改队列，也不执行任何业务操作。
 
 ## 命令行用法
