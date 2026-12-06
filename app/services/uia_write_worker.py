@@ -275,15 +275,18 @@ class UiaExecutionContext:
                 break
         return {}
 
-    def build_result(self, fields):
+    def build_result(self, fields, *, post_submit_error_code=None):
         req = self.request
         now = self.worker.now().isoformat()
+        diagnostics = dict(self.worker.diagnostics)
+        if post_submit_error_code:
+            diagnostics["post_submit_error_code"] = post_submit_error_code
         result = {**fields, **{k: req[k] for k in (
             "task_id", "operation_id", "execution_mode", "execution_attempt_id", "instruction_hash",
             "contract_version", "batch_id", "manifest_sha256", "action_type", "lease_owner_token", "lease_version",
         ) if k in req}, "request_file_sha256": self.digest, "worker_id": self.worker.worker_id,
                   "started_at": self.started_at, "ended_at": now, "retryable": False,
-                  "diagnostics": dict(self.worker.diagnostics)}
+                  "diagnostics": diagnostics}
         result.setdefault("result_id", "RESULT-" + self.digest.removeprefix("sha256:")[:24])
         if self.version == 4:
             counts = v4_result_counts(self.outputs)
@@ -433,10 +436,14 @@ class UiaWriteWorker:
                 result = ctx.build_result(fields)
         except Exception as exc:
             # Never serialize window text, credentials or arbitrary handler exception messages.
-            code = str(exc) if isinstance(exc, UiaExecutionError) else "UIA_EXECUTION_FAILED"
+            raw = str(exc) if isinstance(exc, UiaExecutionError) else ""
+            safe_code = raw if raw and raw.isascii() and raw.replace("_", "").isalnum() and len(raw) <= 64 else ""
+            code = safe_code or ("UIA_EXECUTION_ERROR" if isinstance(exc, UiaExecutionError) else "UIA_EXECUTION_FAILED")
+            post_code = None
             if ctx.intent:
+                post_code = safe_code or f"UNHANDLED_{type(exc).__name__}"
                 code = "SUBMIT_RESULT_UNKNOWN"
-            result = ctx.build_result(ctx.failure(code))
+            result = ctx.build_result(ctx.failure(code), post_submit_error_code=post_code)
         target = self.paths.results / f"{ctx.attempt}.result.json"
         content = _json_bytes(result)
         _atomic_write(target.with_suffix(".json.sha256"), (hashlib.sha256(content).hexdigest() + "\n").encode("ascii"))
