@@ -32,7 +32,11 @@ from app.services.shadowbot_queue import (
     ShadowBotResultImporter,
     _read_json_object,
 )
-from scripts.run_shadowbot_queue_services import main as run_queue_services_main, run_cycle
+from scripts.run_shadowbot_queue_services import (
+    main as run_queue_services_main,
+    resolve_execution_profile,
+    run_cycle,
+)
 from scripts.prepare_shadowbot_e2e_chain import prepare_shadowbot_chain_from_args
 from scripts.prepare_shadowbot_commit_acceptance import prepare_commit_acceptance_from_args
 from scripts.check_shadowbot_worker_health import build_health_report
@@ -612,6 +616,7 @@ class ShadowBotQueueTests(unittest.TestCase):
             paths.control = self.queue_dir / "control"
             paths.ensure.side_effect = lambda: paths.control.mkdir(parents=True, exist_ok=True)
             paths_class.return_value = paths
+            repository_class.return_value.db_path = self.db_path
             repository_class.return_value.init_schema.return_value = None
 
             result = run_queue_services_main()
@@ -632,6 +637,34 @@ class ShadowBotQueueTests(unittest.TestCase):
             self.assertEqual(heartbeat["cycle_count"], 1)
             self.assertFalse(heartbeat["notification_worker_enabled"])
             self.assertEqual(heartbeat["notification_channel"], "")
+
+    def test_resolve_execution_profile_fails_closed_on_invalid_pra_env(self) -> None:
+        self.assertEqual(resolve_execution_profile({}), "production")
+        self.assertEqual(resolve_execution_profile({"PRA_ENV": "development"}), "development")
+        self.assertEqual(resolve_execution_profile({"PRA_ENV": " PRODUCTION "}), "production")
+        for invalid in ("", "   ", "dev", "staging", "test"):
+            with self.subTest(pra_env=invalid):
+                with self.assertRaises(ValueError):
+                    resolve_execution_profile({"PRA_ENV": invalid})
+
+    def test_queue_services_cli_fails_closed_on_invalid_pra_env(self) -> None:
+        with patch.dict(os.environ, {"PRA_ENV": "staging"}, clear=True), patch(
+            "scripts.run_shadowbot_queue_services.SQLiteRuntimeRepository"
+        ) as repository_class, patch.object(
+            sys,
+            "argv",
+            [
+                "run_shadowbot_queue_services.py",
+                "--runtime-db",
+                str(self.db_path),
+                "--queue-dir",
+                str(self.queue_dir),
+                "--once",
+            ],
+        ):
+            result = run_queue_services_main()
+            self.assertEqual(result, 2)
+            repository_class.assert_not_called()
 
     def test_unknown_result_creates_one_executor_owned_reconcile_attempt(self) -> None:
         prepared, repository, runner, request, request_path = self._prepare_attempt("UNKNOWN")

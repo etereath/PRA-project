@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -157,14 +158,27 @@ def run_cycle(
     return events
 
 
+def resolve_execution_profile(environ: Mapping[str, str] | None = None) -> str:
+    """Resolve PRA_ENV with fail-closed validation on invalid explicit values."""
+    source = os.environ if environ is None else environ
+    raw_profile = source.get("PRA_ENV")
+    if raw_profile is None:
+        return "production"
+    profile = raw_profile.strip().lower()
+    if profile not in {"development", "production"}:
+        raise ValueError(
+            "PRA_ENV 必须为 development 或 production（未设置时默认 production），"
+            f"当前值无效：{raw_profile!r}"
+        )
+    return profile
+
+
 def build_execution_coordinator(
     repository, importer, *, products, queue_dir, configured_account_id=""
 ):
     """Use the same fixed workbook/identity settings as Operations Web."""
     from app.services.current_sales_recovery import current_sales_cadence_from_environment, runtime_sales_cadence
-    profile = os.environ.get('PRA_ENV', 'production').strip().lower()
-    if profile not in {'development', 'production'}:
-        profile = 'production'
+    profile = resolve_execution_profile()
     service = ExecutionAuthorizationApplicationService(
         repository, authorization=PrincipalCapabilityBackend(),
         products_workbook=products,
@@ -185,6 +199,20 @@ def main() -> int:
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='replace')
     args = build_parser().parse_args()
+    try:
+        resolve_execution_profile()
+    except ValueError as exc:
+        print(
+            json.dumps(
+                {
+                    "status": "CONFIGURATION_ERROR",
+                    "error_code": "INVALID_PRA_ENV",
+                    "error_message": str(exc),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 2
     queue_dir = args.queue_dir or Path(
         os.environ.get("SHADOWBOT_QUEUE_DIR")
         or os.environ.get("SHADOWBOT_REQUEST_DIR")

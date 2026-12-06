@@ -57,7 +57,7 @@ Supply / Carryover + Platform Observations
 
 20:00 左右只保留为 **planning checkpoint**：录入上一周期结余、当前交易日对应生产日的预测供给，并据此制定或修订当前 active trade day 的正式销售策略。
 
-旧 `seller_operation_date` 字段、20:00 Settlement 调度和兼容影响已在 G2 登记为 13.7 的实现差距，不再拥有现行业务权威。
+旧 `seller_operation_date` 字段与 20:00 Settlement 调度已在 F3 正式退役，不再拥有现行业务权威。
 
 ### 3.3 Production Date
 
@@ -239,7 +239,7 @@ CARRYOVER_CONFIRMED
 
 未来 Sales Controller / Agent 需要支持一轮初步跨日商品调整，例如前一交易日为了清库存大幅降价后，在新交易日重新评估价格、Exposure 与上下架状态。
 
-这一项称为 `ROLLOVER_INITIAL_ADJUSTMENT`，目前只写入运营策略要求，不由当前 13.6/13.7 自动销售决策实现。
+这一项称为 `ROLLOVER_INITIAL_ADJUSTMENT`，目前仅作为人工运营策略约束，不由自动销售决策实现。
 
 ### 10.2 19:00 — 上一交易日 Daily Sales Closing
 
@@ -349,7 +349,7 @@ Closing attempt #2
 - 第二次失败后停止自动重试并交人工；
 - Closing 一旦成功并通过日期、范围、尾部等完整性验证，项目自动链不得再为同一平台/交易日发起 Closing 重扫；
 - 后续历史问题或数据修正必须由管理员从维护入口显式发起，并留下原因、操作者和维护记录；
-- 管理员维护入口的具体实现由 13.7 最小设计；G2 未规定只能使用重新扫描 generation。
+- 管理员维护入口已按最小复用原则落地于 `DailyClosingService` 及 Web 维护接口，不强制要求只能重新扫描 generation。
 
 如果同一底层故障同时破坏 Current Sales Commitment 的实时 observation provider，则实时 Observation Health 仍按自己的 S0–S4 规则独立评级；不能因为 Closing 风险低而压低实时风险。
 
@@ -429,8 +429,8 @@ PRA 不能假设自己是唯一写入者。
 ## 17. 多平台组合与纯 UIA 执行边界
 
 - **共享供给与独立暴露**：Supply 与 Carryover 是农场/商品层共享经营事实，相同日期/商品/单位只算一次，不按平台复制实物库存；Platform Exposure 是各平台独立的销售暴露上限，由人工（或受控上游指令）分平台设定，不相加当作销量，也不以实物库存硬封顶。
-- **分平台承诺与独立日结**：Current Sales Commitment 按平台各自 `TimePolicy` 与实际覆盖区间观察并展示，仅在口径/范围/去重条件成立时汇总（缺失平台如实标注未知，不补零）；Daily Sales Closing 按平台/经营日独立完成、锁定并核扣实物库存差额。
-- **全面原生 Windows UIA 与平台副作用防御**：各平台（蚂蚁花团、锦成、寻梦等）的只读采集与写操作（`UPDATE_PRICE`、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE`、`RECONCILE`）统一采用原生 Windows UIA 并共用跨进程桌面互斥锁，彻底退出影刀依赖；各平台 Executor 必须显式隔离平台表单副作用（如锦成供货价与平台售价/结算价分离、寻梦补货自动触发上架及同页代卖字段）。
+- **分平台承诺与独立日结**：Current Sales Commitment 按平台各自 `TimePolicy` 与实际覆盖区间观察并展示，仅在口径/范围/去重条件成立时汇总（缺失平台如实标注未知，不补零）；`DailyClosingService` 为按日结详细订单扣减实物库存的唯一销售入口（蚂蚁在 19:00 执行，其他平台按各自能力配置时点）。按 D4 裁决，**P1 期间锦成与寻梦的历史日结只导入观察、不扣实物库存**，Web 端实物库存余额须显式标注“不含锦成/寻梦销量”；P2 冻结前由负责人签字决定接入多平台扣减合同或书面接受仅扣蚂蚁 + 定期手工盘点。
+- **全面原生 Windows UIA 与平台副作用防御**：各平台（蚂蚁花团、锦成、寻梦等）的只读采集与写操作统一采用原生 Windows UIA 并共用 `Local\PRA.Desktop.UIA.v1` 桌面互斥锁；写执行由单一 UIA 写 Worker 复用既有持久文件队列协议完成（本机影刀仅冷备至 P2 冻结，`base-dev-01` 零影刀部署）。按 D2/D3 裁决：**锦成与寻梦 `UPDATE_PRICE` 固定只改供货价**（回读允许受供货价影响的平台售价派生重算）；执行器绝不拨动同面板开关（如退货转代卖、补货自动上架）；寻梦“补货自动上架”须保持关闭，若检测到开启则提交前零写拒绝并通知人工关闭，补货回读通过且仍下架后由管理员在 Web 端人工发起普通 `SET_ONLINE` 任务二次确认（不复活旧自动 `task_generation` 作业）。
 - **克制复杂度**：不建设复杂自动 Exposure Allocator、跨平台分布式事务或通用插件 DSL。
 
 ## 18. 与主项目 `farm-assistant-foundation-poc` 的子系统协同及集成冻结
@@ -476,7 +476,7 @@ G2 已确认按职责复用以下底层能力，实施时仍须核对当前代�
 - Event bus / message queue；
 - 第二平台 Exposure 分配算法。
 
-G1/G2 已通过；这些物理选择由 13.7 依据代码和具体切片做最小复用设计。
+现有实现均遵循“优先复用既有账本与服务、克制新增持久结构”的原则，历史未冻结项已由 F1–F3 最小实现落地。
 
 ## 21. 固定业务情景
 
@@ -595,7 +595,7 @@ Qualification 只回答“这份当前观察在什么范围和时点是否足以
 **Operating fact qualification** 至少包含：
 
 - contract/provider/capability version，`operating_fact_qualified` 与结构化 fact quality reason codes；
-- `platform_name`、`account_id`、覆盖 scope/pages/end marker，以及逐项 platform identity digest、mapping status/internal SKU；
+- `platform_name`、覆盖 scope/pages/end marker，以及逐项 platform identity digest、mapping status/internal SKU（存储层兼容字段 `account_id` 不作为公共 qualification 条件）；
 - observed/completed/evaluated time、expected cadence 或 max age、`fresh_until`，明确 future/stale 判定；
 - automation run/attempt、observation batch、source snapshot、manifest/result/immutable evidence、mapping snapshot 的 refs/digests；
 - 内容完整性、scope、identity、freshness 与 source-integrity 各维度结果。负面结果同样保留具体失败维度，不压成一个自由文本原因。
@@ -604,11 +604,11 @@ Qualification 只回答“这份当前观察在什么范围和时点是否足以
 
 同一 job/run/经营范围可以存在历史 FAILED、SUPERSEDED、retry 或 Recovery batch。Selector 必须依据正式 run/attempt、scope、terminal completion、时间和 identity 选出唯一 current qualified candidate；首次失败后合法 retry 成功可以成为 current fact。只有多份候选同时满足 current 资格且无法唯一选择时才以 ambiguous/unqualified fail closed；不得把多个 batch 相加、拼接或静默合并成一个事实。
 
-Qualification 不修改 immutable observation，也不把成功 READ_ONLY 解释为历史写入结果。Authorization 对新写、Coordinator 对 continuation/UNKNOWN、Observation Health 对 provider/account health，分别消费同一 qualification 输出并按动作风险决定最小 blocker；Review 继续使用既有 action-scoped 语义，不新增平行状态机或全局 blocker 服务。
+Qualification 不修改 immutable observation，也不把成功 READ_ONLY 解释为历史写入结果。Authorization 对新写、Coordinator 对 continuation/UNKNOWN、Observation Health 对 provider/platform health，分别消费同一 qualification 输出并按动作风险决定最小 blocker；Review 继续使用既有 action-scoped 语义，不新增平行状态机或全局 blocker 服务。
 
 ### 23.4 UNKNOWN 的当前经营责任
 
-UNKNOWN 必须先走既有唯一 RECONCILE。若仍无法证明历史副作用，在同时满足以下条件时，Coordinator 可自动结束旧 one-shot business responsibility：原 execution 已有可证明 stopped boundary；无 `STARTING/RUNNING` attempt、submit 或其他活动写责任；合格观察严格晚于 stopped boundary；platform/account/SKU/platform identity 唯一匹配；来源、完整性、freshness 与 mapping contract 均合格。
+UNKNOWN 必须先走既有唯一 RECONCILE。若仍无法证明历史副作用，在同时满足以下条件时，Coordinator 可自动结束旧 one-shot business responsibility：原 execution 已有可证明 stopped boundary；无 `STARTING/RUNNING` attempt、submit 或其他活动写责任；合格观察严格晚于 stopped boundary；platform/SKU/platform identity 唯一匹配；来源、完整性、freshness 与 mapping contract 均合格。
 
 自动收口只改变旧 one-shot 的当前责任/写入资格，不改写 historical side-effect：
 
@@ -623,15 +623,15 @@ Current write eligibility = RELEASED
 
 ### 23.5 最小 blocker 与 Global Queue Blocker 白名单
 
-任何 blocker 必须从 `Task → SKU+Action → SKU All Writes → Platform/Account Write Queue → Cross-platform System` 逐级证明；能够用较小范围避免事故时不得升级。单 SKU UNKNOWN/Review/mapping 问题、历史 pending、`OLD_PRICE_CHANGED`、submit 前失败、单次 READ_ONLY/continuation/Worker request 失败或历史审计未收口，默认不构成 Global Queue Blocker。
+任何 blocker 必须从 `Task → SKU+Action → SKU All Writes → Platform Write Queue → Cross-platform System` 逐级证明；能够用较小范围避免事故时不得升级。单 SKU UNKNOWN/Review/mapping 问题、历史 pending、`OLD_PRICE_CHANGED`、submit 前失败、单次 READ_ONLY/continuation/Worker request 失败或历史审计未收口，默认不构成 Global Queue Blocker。
 
-只有以下白名单可暂停受影响 platform/account 的整个销售写队列：
+只有以下白名单可暂停受影响 platform 的整个销售写队列：
 
-- **GQB-1 Platform-level Critical Business Risk**：已证明存在无法缩小到具体 SKU 的账号级严重经营风险；
-- **GQB-2 Observation Blindness**：账号级关键当前事实无法由主 Provider 或可信 fallback 获得，继续风险增加写会失去可靠事实基础；
+- **GQB-1 Platform-level Critical Business Risk**：已证明存在无法缩小到具体 SKU 的平台级严重经营风险；
+- **GQB-2 Observation Blindness**：平台级关键当前事实无法由主 Provider 或可信 fallback 获得，继续风险增加写会失去可靠事实基础；
 - **GQB-3 Critical Control Plane Failure**：Runtime、Authorization、Coordinator、Queue/Importer 无法可靠持久化、恢复或确认执行责任；
-- **GQB-4 Side-effect / Identity Integrity Failure**：无法确认 target account 与 active session、正确商品、authority/mapping generation、locator artifact、授权/manifest/request/checksum 身份或唯一副作用边界。
+- **GQB-4 Side-effect / Identity Integrity Failure**：无法确认目标平台窗口、正确商品身份、authority/mapping generation、授权/manifest/request/checksum 身份或唯一副作用边界。
 
-Global blocker 默认只阻止新的风险增加型写，不得机械关闭 READ_ONLY Observation、Recovery Calibration、唯一 RECONCILE、Health/diagnostics、必要人工核验或已证明安全的恢复操作。GQB-2 下，身份和目标范围仍可证明的人工风险降低写可以经额外确认沿既有授权链执行；GQB-4 的账号/商品 identity 无法证明时，任何可能写错目标的平台写（包括 SET_OFFLINE）都必须停止，仅保留不增加副作用风险的 identity calibration/diagnostics。一个 platform/account 的 blocker 默认不得传播到其他平台；只有共享的 GQB-3/GQB-4 且无法隔离时才可升级 cross-platform。
+Global blocker 默认只阻止新的风险增加型写，不得机械关闭 READ_ONLY Observation、Recovery Calibration、唯一 RECONCILE、Health/diagnostics、必要人工核验或已证明安全的恢复操作。GQB-2 下，身份和目标范围仍可证明的人工风险降低写可以经额外确认沿既有授权链执行；GQB-4 的窗口或商品 identity 无法证明时，任何可能写错目标的平台写（包括 SET_OFFLINE）都必须停止，仅保留不增加副作用风险的只读诊断。一个 platform 的 blocker 默认不得传播到其他平台；只有共享的 GQB-3/GQB-4 且无法隔离时才可升级 cross-platform。
 
 运行期 blocker 必须保存 category、evidence refs、精确受影响范围、被阻止与仍允许的 operations、owner、自动释放条件和人工恢复路径。新增 GQB-5 或扩大到无共享风险的 SKU/action/READ_ONLY 前，开发者必须停止实现并按开发流程提交 Global Queue Blocker Proposal，未经 Owner/Reviewer 明确接受不得施工。

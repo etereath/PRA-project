@@ -1,48 +1,51 @@
-# P1 实施主计划：平台操作全面去影刀迁 UIA 与多平台读写并行开发
+# P1 实施主计划：去影刀迁 UIA、多平台读写并行与 `base-dev-01` 洁净迁移
 
-角色：Active Execution Plan（P1 唯一现役施工主计划）。更新于 2026-12-06。
-前置基线：P0 统一分支（已合流 F1/F2/F3 蚂蚁交易日闭环、锦成三类扫描、`MP-RO1` 独立采样、多平台探索报告及新版蚂蚁员工登录定位逻辑）。
-遵循规范：[Owner Product Boundary](../owner_product_boundary.md) | [多 Agent 开发规格说明](../agent_development_spec.md) | [业务合同](../business_contract.md)。
+角色：Active Execution Plan（P1 唯一现役施工主计划）。更新于 2026-12-06（吸收审查意见 B1–B5、Owner 裁决 D1–D6、本机/影刀盘点及 `base-dev-01` 实测环境）。
+遵循规范：[Owner Product Boundary](../owner_product_boundary.md) | [多 Agent 开发规格说明](../agent_development_spec.md) | [业务合同](../business_contract.md) | [开发执行参考](../development_workflow.md)。
 
 ---
 
-## 1. P1 核心目标与完成定义
+## 1. P1 核心目标与 Owner 裁决摘要（D1–D6）
 
-将 PRA 的平台交互层**彻底脱离影刀（ShadowBot / `xbot` / `selectorsV2.xml`）依赖**，统一收敛到公开原生 Windows UIA 底座，并并行打通首批三家鲜切花平台（**蚂蚁花团、锦成、寻梦**）的只读观察与改价/上下架/可售量写闭环，为 **P2 Web 端多平台稳定上线** 提供纯 UIA 运行态。
+P1 的总目标是在 **1～3 人家庭农场轻量前提** 下，彻底解除平台操作对影刀（ShadowBot）的运行时依赖，并行打通 **蚂蚁花团、锦成、寻梦** 三平台纯 Windows UIA 读写与上下架能力，并在 **P1 出口无历史数据洁净迁移至最终部署机 `base-dev-01`**，为 **P2 直接在 `base-dev-01` 上通过 Web 稳定运行** 铺平道路。
 
-**P1 完成标志**：
-1. 跨进程 Windows 桌面 UIA 互斥锁与有界子进程机制统一接管全部只读扫描与写执行入口；
-2. 蚂蚁花团 `UPDATE_PRICE`、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE` 与 `RECONCILE` 全部通过纯 Windows UIA 闭环验证，正式停止向影刀 Worker 分派任务并退役影刀运行时；
-3. 锦成与寻梦均打通“商品观察 + 销量/历史订单日结读取 + 改价/上下架/可售量 UIA 写执行”最小完整闭环，并接入同一 SQLite Runtime 与多平台经营组合查询。
+**已冻结的 6 项核心裁决（完整条款见 [Owner Boundary §6](../owner_product_boundary.md#6-2026-12-06-owner-裁决记录d1d6)）**：
+- **D1**：采用**方案 A**——新建单一纯 UIA 写 Worker 直接替换影刀 Worker，沿用既有文件队列协议与 `SUBMIT_INTENT_RECORDED` 阶段边界；`(platform_name, action_type)` 分派表置于 Worker 内部，`TaskExecutionCoordinator` 不改；请求增加**可选向后兼容** `executor_kind` 字段（缺省等价 `"SHADOWBOT"` 且不改旧哈希，UIA 写请求为 `"WINDOWS_UIA"`）。
+- **D2**：锦成与寻梦 `UPDATE_PRICE` 固定只改**供货价**（回读允许平台售价派生重算白名单），不新增可选价格字段。
+- **D3**：寻梦“补货自动上架”开关保持关闭且 PRA 绝不拨动，开启则零写拒绝；补货回读通过且仍下架后，采用**方案 (a)**——经 Web 快捷入口由管理员人工发起普通 `SET_ONLINE` 任务二次确认（不复活旧自动 `task_generation` 作业，不新增依赖表）。
+- **D4**：P1 期间锦成与寻梦历史日结**只导入观察、不扣实物库存**，Web 实物库存余额显式标注“不含锦成/寻梦销量”。
+- **D5**：本机影刀停用新分派并**冷备至 P2 冻结**（不自动回退，仅负责人手动切换且须重验），代码层物理清理放 P2 出口；**`base-dev-01` 零影刀部署**。
+- **D6**：**无需保留本机历史数据**。`P1-1` 完成后在 `base-dev-01` 做单平台环境预检；`P1-5` 在 `base-dev-01` 执行洁净建机冷启动，直接在 `base-dev-01` 开展 P2 稳定运行。
 
 ---
 
 ## 2. 批次拆解与并行轨道（`P1-0` ～ `P1-5`）
 
-代码开发与脱敏控件树回放单测可按轨道由多 Agent / 独立 worktree 并行推进；真机微信桌面窗口验证严格串行执行。
+代码开发与脱敏控件树回放单测可按轨道并行推进（共享文件与 Schema 版本号由主协调 Agent 统一收口）；真机微信桌面验证按 [实机窗口 SOP](../development_workflow.md#8-实机验证窗口-sop) 严格串行。
 
 | 批次 | 轨道归属 | 核心交付内容 | 验收出口（AC） |
 |---|---|---|---|
-| **P1-0** | **共用底座（先行）** | **统一桌面互斥与执行器分派**：提炼 `app/uia_process.py` 与蚂蚁有界子进程能力为公共 Windows UIA 宿主底座（跨进程内核 Mutex + kill-on-close Job Object + 截止时间强退 + 窗口前台校验）；在 `TaskExecutionCoordinator` / 执行分发层建立按 `(platform_name, action_type)` 的显式 UIA Executor 注册表 | 双进程争用、父进程强杀、超时、焦点被切走时子进程 100% 有界退出且无残留点击；未知平台或未启用动作在启动前拒绝；`Linux Core` 与打包检查全绿 |
-| **P1-1** | **轨道 A：蚂蚁写迁移** | **蚂蚁花团纯 UIA 写执行器与影刀退役**：复用已保留的新版「员工账号」登录定位与手机验证码人工接管链，实现纯 UIA 版商品定位、写前读取比对 `expected_old`、单品/批次改价、上下架、修改可售量、写后独立回读及 `RECONCILE`，输出既有 v4/v5 Importer 标准回执 | 离线回放覆盖旧值漂移零写、验证码恢复、提交后回执丢失转 `UNKNOWN→RECONCILE`；受控实机完成改价与上下架独立回读验证；正式停用影刀 Worker 新请求分派 |
-| **P1-2** | **轨道 B1：锦成读写闭环** | **锦成正式接入与 UIA 改价/上下架/可售量**：将已跑通的锦成工作台 Light/Full 扫描及 `JINCHENG_RECONCILED` 历史日结接入正式 Automation 宿主；核定送货日冻结时刻；实现锦成商品管理页纯 UIA 改价（严格区分供货价、平台售价与结算价）、上下架与可售量写执行 | 同一隔离 Runtime 中完成锦成商品观察、销量/历史日结导入与幂等重放；写执行器在多价格口径下精确核对并只改目标字段，完成写前比对与写后回读 |
-| **P1-3** | **轨道 B2：寻梦读写闭环** | **寻梦只读接入与防联动 UIA 写执行**：基于 [寻梦探索报告](../reports/xunmeng_platform_discovery_20261005.md) 实现商品完整列表读取、场次普通订单有效成交过滤与日结导入、今日销售统计非空读取；实现纯 UIA 改价、上下架与可售量修改 | 明确拒绝未付款/已取消订单混入有效销量；写执行器显式校验并锁死同面板「代卖设置」与「补货自动上架」联动边界，防止非授权状态跳变 |
-| **P1-4** | **多平台经营组合层** | **多平台查询、日结与 Web 对接**：在现有服务层与 `Operations Web` 汇总展示分平台实时销量承诺、商品状态/价格/可售量与来源健康度；确保 Supply/Carryover 全局只算一次，Exposure 与历史 Closing 按平台独立运行与扣账 | 单平台观察过期或故障仅降级该平台健康度，不阻塞其他合格平台读写，也不补零；跨平台同名花材按映射准确归属 SKU 且不串平台写 |
-| **P1-5** | **影刀清理与 P2 准入** | **旧宿主收尾与兼容性探针**：确认无历史未决影刀 in-flight/UNKNOWN 任务后，停用影刀部署同步入口并将过渡期影刀运维文档移入 `docs/archive/`；补齐微信/WMPF 版本记录与更新后只读自检入口 | 纯 UIA 宿主独立承载多平台定时只读与人工授权写任务，移交 **P2 Web 端长期稳定运行验收** |
+| **P1-0** | **共用底座（先行）** | **锁层级 + 单一 UIA 写 Worker 框架**：<br>1. 统一 `Local\PRA.Desktop.UIA.v1` 内核互斥锁（固定 `业务写锁 DB → UI 租约 DB → 桌面 Mutex` 顺序；等锁不持 DB 写事务；`WAIT_ABANDONED` 复位 UI 锚点；验证码等待期间保持持锁零键鼠输入）与 kill-on-close 有界子进程；<br>2. 落地单一 UIA 写 Worker（消费既有文件队列，内含按 `(platform_name, action_type)` 默认禁用的显式注册表，与冷备影刀抢同一队列停止锁）；<br>3. 请求契约补可选 `executor_kind` 字段；补齐微信/WMPF 版本遥测与写前结构锚点自检（版本变化只告警不硬锁写） | 双进程争用、父进程强杀、超时、`WAIT_ABANDONED` UI 复位、验证码 10 分钟持锁暂停其他扫描均通过定向集成验证；Core CI 全部历史 Task 12/13 哈希证据测试不破坏；未知/未启用 `(platform, action)` 启动前拒绝；`Linux Core` 与 `verify_packaging` 全绿 |
+| **P1-1** | **轨道 A：蚂蚁写 UIA 化 + `base-dev-01` 预检** | **蚂蚁 5 类写/对账动作纯 UIA 化**：<br>1. 复用 12-03 已验新版「员工账号」UIA 登录链与本机 `test2` 已盘点的 65 个 MSAA/UIA 元素蓝图，覆盖**上架中**与**待上架**两套独立弹窗，实现 `UPDATE_PRICE`、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE` 与 `RECONCILE`；<br>2. 显式界定提交点（`SUBMIT_INTENT_RECORDED`）与二次确认提示文本核对；<br>3. **`base-dev-01` 单平台环境预检**：在 `D:\PRA_Runtime\` 用 `cpython-3.11.16` 建独立 venv + 系统 `pwsh 7.6.10` + 登录 `Weixin 4.1.13.12` + 核对电源不休眠/不息屏 + 跑通蚂蚁纯 UIA 读写冒烟与 `tailscale serve` | 离线回放覆盖旧值漂移零写、意外弹窗中止、验证码续跑、批量写中途 `UNKNOWN` 后剩余项零写中止与唯一 `RECONCILE`；受控实机完成全部 5 动作（含 `UPDATE_EXPOSURE` 与 `RECONCILE`）独立回读；本机影刀确认停用分派（本机实测队列/写锁已空 `0/0/0`）；`base-dev-01` 预检报告记录 `Weixin 4.1.13.12` UIA 兼容性与断开远程后 30 分钟连续采样通过 |
+| **P1-2** | **轨道 B1：锦成读写闭环** | **锦成正式接入与纯 UIA 写执行**：<br>1. 先交付 `platform_product_identity` 规范、唯一性证明与 Runtime 映射导入（不唯一商品永久禁写）；<br>2. 基于已有 Full 原型（21 卡+尾标）与 `JINCHENG_RECONCILED` 对账，重做并闭环 **Light 正式完整性证明**（解决无尾标与售罄覆盖问题），接入正式 Automation 宿主；历史日结**只导入观察、不扣库存（D4）**；<br>3. 实现纯 UIA `UPDATE_PRICE`（固定只改**供货价**，白名单允许平台售价派生重算）、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE`、`RECONCILE` | 同一隔离 Runtime 中完成锦成商品观察、Light/Full 与历史日结导入及幂等重放；写执行器提交前后核对「退货转代卖」开关零拨动，防范整表提交回写旧库存/媒体，正确区分「待激活」与「售罄≠下架」，完成写前比对与独立回读 |
+| **P1-3** | **轨道 B2：寻梦读写闭环** | **寻梦正式接入与防联动纯 UIA 写执行**：<br>1. 先交付 `platform_product_identity` 规范、唯一性证明与 Runtime 映射导入；<br>2. 基于 [寻梦探索报告](../reports/xunmeng_platform_discovery_20261005.md) 补齐商品完整列表、非空今日销售统计与场次普通订单（显式过滤待付款/已取消及代卖订单）；历史日结**只导入观察、不扣库存（D4）**；<br>3. 实现纯 UIA `UPDATE_PRICE`（只改**供货价**）、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE`、`RECONCILE` | 拒绝未付款/已取消与代卖订单混入有效销量；写执行器提交前后核验「补货自动上架」与「退货转代卖」开关均未拨动；检测到「补货自动上架」开启时零写拒绝并通知人工关闭；`UPDATE_EXPOSURE` 回读仍为下架后经 Web 快捷入口走人工 `SET_ONLINE` 二次确认（D3） |
+| **P1-4** | **多平台授权与组合层** | **服务层多平台授权提前接线 + 经营组合查询**：<br>1. **将服务层多平台授权 DTO 提前至 `P1-2/P1-3` 实机写验收之前完成**（确保新平台写验收统一走 `ExecutionAuthorization`，禁止绕过授权直写）；<br>2. 在服务层与 `Operations Web` 汇总展示三平台实时销量、商品状态/价格/可售量与来源健康度（Supply/Carryover 全局只算一次，Exposure 按平台独立）；<br>3. Web 实物库存余额显式标注“不含锦成/寻梦销量”；新平台 Emergency S4 自动下架默认关闭（蚂蚁 Emergency 迁 UIA 单独验收） | 单平台观察过期或失败不连坐其他平台且不补零；跨平台同名花材精确映射不串平台写；三平台人工授权与结果回读在 Web 端完整可见 |
+| **P1-5** | **目标机 `base-dev-01` 洁净迁移上线（P1 出口）** | **零影刀洁净建机与冷启动（不迁历史数据，D6）**：<br>1. 更新 `base-dev-01` 代码至合并后的纯 UIA 稳定发布版本，将运行目录完全隔离在 `D:\PRA_Runtime\`（`data/`、`queue/`、`logs/`、`backups/`、`venv/`）；<br>2. 执行洁净冷启动：`pra init-runtime-db` → 录入当前实际在售花材的 Product Master 与三平台 `VERIFIED` 映射 → 按实盘数做一次实物库存初始入库 → 在本机 Credential Manager 录入凭据；<br>3. 配置基于系统 `pwsh 7.6.10` + `D:\PRA_Runtime\venv` 的计划任务（绝不引用 Codex 临时目录）与 `tailscale serve` HTTPS 入口（供管理者手机/网页及后续 `fa-core-01` 访问） | `base-dev-01` 零影刀独立运行：三平台 UIA 只读定时采集、Web 人工改价/上下架/可售量回读、断开远程后桌面持续存活与 Tailscale HTTPS 访问均验收通过；本机旧影刀保持停用冷备（代码/CI 层影刀物理清理移交 P2 冻结出口）；正式移交 **P2 长期稳定运行验收** |
 
 ---
 
-## 3. 平台关键业务与副作用红线汇总
+## 3. P1-0 启动前与迁移前实机检查清单（基于 2026-12-06 实测）
 
-1. **蚂蚁花团**：18:00 唯一销售日界；18:00–00:00 读明日备货、00:00–18:00 读今日供应；订单页仅用于 19:00 历史日结；登录必须确认「当前登录：员工账号」，严禁剪贴板输入密码。
-2. **锦成**：按实读商品卡计数（不用 Tab 角标）；送货日视图须通过相邻标签实读日期交叉核验；当前送货日未冻结订单保留 `PARTIAL`，仅已退出当前送货范围且组汇总一致的历史日可 `ACCEPTED`；写操作严格隔离供货价与平台售价。
-3. **寻梦**：商品卡片累计“已售”时间跨度未证实，严禁冒充今日销量；订单读取必须保留原始状态并过滤待付款/已取消；修改库存/可售量时必须防止未授权触发“下架商品自动上架”或改动代卖开关。
-4. **单次 Attempt 执行器锁定**：一次执行 attempt 绑定唯一 UIA Executor，失败或 `UNKNOWN` 时沿既有恢复链处置，严禁自动回退调用旧影刀重试。
+1. **工程准入（P0 收口后立即具备）**：本 P0 修订提交通过定向测试与远端 `Windows Core` / `Linux Core` CI 后合入 `main`，再从 `main` 切出 P1 并行轨道分支。
+2. **本机实态已清点**：开发机影刀队列与写锁已全部为空（`0/0/0`），无需复杂在线排空；开发机实机调试一律遵循 [实机窗口 SOP](../development_workflow.md#8-实机验证窗口-sop) 且使用隔离库，严禁触碰工作区内 `data/runtime/pra_runtime.sqlite3`。
+3. **`base-dev-01` 已核实的 4 项环境约束**（`P1-1` 预检直接落实）：
+   - 避开已损坏的全局 `python`/`python3` trampoline（`os error 448`），显式基于 `C:\Users\etere\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe` 创建 `D:\PRA_Runtime\venv`；
+   - 计划任务使用 `C:\Program Files\PowerShell\7\pwsh.exe`（7.6.10），数据目录放 `D:\PRA_Runtime\`（`D:` 剩 69.5 GB，避免挤占仅剩 19.8 GB 的 `C:`）；
+   - 登录 `Weixin 4.1.13.12` 并预热三家小程序验证 UIA 控件树，确认交流电电源策略“从不睡眠 / 从不关闭显示器”；
+   - 核实 `SessionId=1` 既有 `Farm_Assistant` / `hermes` 后台 Python 进程不抢占微信桌面焦点。
 
 ---
 
-## 4. 验证与交付约束
+## 4. P2 冻结出口预留（影刀物理删除清单）
 
-- 每个子批次默认只跑直接关联的 1～4 个测试文件与 `ruff check`；涉及持久化、锁、日结或恢复时必须包含临时 SQLite 真实集成断言。
-- 实机微信窗口只读核验与真实平台写验收均须在取得用户本轮明确授权后串行执行，并如实区分“脱敏回放通过”与“实机窗口验证通过”。
-- 本计划禁止追加日常调试流水账；批次收口时仅在本节下方更新简明完成矩阵（固定提交 SHA、已验能力与剩余边界）。
+按 D5 裁决，P1 不删影刀代码；待 **P2 在 `base-dev-01` 稳定运行冻结时** 一次性清理：`shadowbot/` 目录、`app/services/shadowbot_*` 中仅服务影刀宿主的死代码、过渡期 4 份影刀运维文档归档、`scripts/verify_packaging.py` 的 `--scan-dir shadowbot`、`scripts/run_linux_core_tests.py` 的 `test_shadowbot_` 排除规则与 `MANIFEST.in` 的 `prune shadowbot`。

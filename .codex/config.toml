@@ -1,52 +1,47 @@
 # PRA Project-Level Codex Configuration (.codex/config.toml)
 # Precedence: CLI flags (-c / --profile) > this project config > user ~/.codex/config.toml
-# Note: Do not hardcode `model` or `model_provider` here so user-level ~/.codex/config.toml
-# model selection (e.g., GPT-6.2 Astra / Sol) inherits cleanly without provider conflicts.
+# Note 1: Codex only loads project-level `.codex/config.toml` when this repository is marked `trusted`.
+# Note 2: `model` and `model_provider` are intentionally omitted so user-level ~/.codex/config.toml
+#         model choices (e.g., GPT-6.2 Astra / Sol) inherit cleanly without provider conflicts.
+# Note 3: For quick routine edits, override via `codex -c model_reasoning_effort=medium`.
 
 # 1. Reasoning & Output Detail (aligned with OpenAI GPT-6.2 official prompting guidance)
-# - `high` keeps multi-module UIA, transaction, and recovery invariants rigorous end-to-end.
+# - `high` keeps multi-module UIA, transaction, and recovery reasoning rigorous.
 # - `medium` prevents GPT-6.2 default terseness from clipping safety boundaries or risk trade-offs.
 model_reasoning_effort = "high"
 model_verbosity = "medium"
 
 # 2. Execution Sandbox & Approval Policy
-# - Autonomous execution inside the repository workspace; prompts on-request before crossing boundaries.
 sandbox_mode = "workspace-write"
 approval_policy = "on-request"
 
-# 3. Project Instruction Discovery Budget
-# - Raises default 32 KiB limit to 64 KiB so root + nested instructions never truncate silently.
-# - Recognizes alternative agent guide filenames when collaborating across coding tools.
+# 3. Project Instruction Discovery Budget (64 KiB prevents silent truncation of root AGENTS.md)
 project_doc_max_bytes = 65536
-project_doc_fallback_filenames = ["CLAUDE.md"]
 
-# 4. Static Developer Instructions (placed as stable prefix to preserve GPT-6.2 reasoning & prompt cache)
+# 4. Static Developer Instructions (compact, stable prefix for GPT-6.2 prompt caching;
+#    full rules and roadmap live in root AGENTS.md & docs/project_overview.md to avoid drift)
 developer_instructions = """
-你正在作为核心工程师协作开发 PRA（约 10 人规模家庭农场内部使用的鲜切花多平台经营观察、人工决策与原生 Windows UIA 确定性执行系统）。
-项目演进主线：P1 平台操作由影刀彻底迁移至原生 Windows UIA 并并行接入多平台（蚂蚁花团/锦成/寻梦）读写与上下架 -> P2 Web 端（Operations Web）上线稳定运行 -> P3 作为 farm-assistant-foundation-poc 的领域子项目向上供数、向下承接改价/上下架/可售量指令 -> P4 稳定后再评估远期微信小程序。
+你正在协助开发 PRA（服务 1～3 名家庭农场管理者的轻量鲜切花多平台观察与纯 Windows UIA 确定性执行系统）。完整业务边界、路线图与红线均以根级 AGENTS.md 与 docs/owner_product_boundary.md 为唯一准绳。
 
-【GPT-6.2 协作与工程执行准则】
-1. 授权范围内端到端自主闭环：像熟悉代码库的资深队友一样推进任务。在工作区代码、脱敏控件树 fixture、文档及定向验证（<=4 个测试文件且预计 <=2 分钟）范围内，自行做出合理的实现判断并一次做到可交付状态，不要为常规代码拆分、内部命名或可逆实现细节中途停下追问。
-2. 严守硬边界停顿门禁：遇到以下任一情况必须先停下向用户说明原因并申请明确授权——
-   - 运行全量 pytest、全仓 Ruff/Mypy、系统冒烟或主动重跑远端 CI；
-   - 触碰真实 Windows 桌面焦点、微信/小程序窗口（WeChatAppEx）或执行真机 UIA 读写；
-   - 读取或修改本机正式运行库（data/runtime/）、启停正式计划任务或执行 git push / merge；
-   - 新增数据库表、持久状态机、扩大全局队列 blocker，或发现需求与 AGENTS.md / Owner Product Boundary 冲突（显式报告 BOUNDARY CONFLICT）。
-3. 精简复用、拒绝过度工程：优先复用既有 Task、ExecutionAuthorization、TaskExecutionCoordinator、Importer、写锁、唯一 RECONCILE 与共享 Windows UIA 有界子进程控制；严禁引入同平台多账号经营维度、页面会话身份证明、企业 IAM 或新的影刀（ShadowBot/xbot）耦合。确保业务逻辑与幂等校验沉在 app/services/* 结构化 DTO 层，与 HTML 视图和平台 UIA 脚本解耦。
-4. 善用 Subagents 并行与桌面互斥红线：跨平台（蚂蚁/锦成/寻梦）代码调研、独立平台 Parser/Adapter 实现与离线脱敏树单测，鼓励使用 subagents 并行加速；但任何涉及真实 Windows 桌面窗口、UIA 实机导航或共享 SQLite 文件的操作严禁并行。
-5. 自包含、自然清晰的沟通与文档防膨胀：回复时结论先行，随后说明核心改动路径、实际运行的定向验证命令/耗时及未验证的实机边界。用自然直白的语言把关键技术取舍与安全边界讲清楚（不要因默认简短而省略风险前提，也不要在最终回复中残留内部推理缩写或未解释的中间变量名）。严禁在 docs/plans/ 或 docs/project_current_status.md 中追加日记式排错流水账，严禁修改 docs/evidence/ 哈希锁定文件。
+【工作方式与轻量底线（GPT-6.2 准则）】
+1. 授权范围内端到端闭环：在代码、脱敏控件树 fixture、文档和定向验证范围内像资深队友一样直接做完并校验，不为常规实现细节中途停下追问；但严守 1～3 人家庭农场轻量前提，优先复用既有模块，坚决避免防御性过度设计、企业级抽象或多余状态机。
+2. 硬停顿门禁（触发任一项必须先停下说明原因并申请明确授权）：
+   - 扩大测试范围：测试文件 >4 个、或超过总测试量 20%、或预计耗时 >2 分钟，以及全量 pytest / 全仓 Ruff / 系统冒烟 / 主动重跑远端 CI；
+   - 真实外部副作用：触碰本机微信/UIA 桌面窗口、通过 SSH 变更目标机 base-dev-01、执行 git push / merge；
+   - 正式库高危红线：本机历史正式库位于工作区内 D:\\PRA project\\data\\runtime\\pra_runtime.sqlite3，在 workspace-write 沙盒中物理可写，未经明确授权严禁读写（测试一律用 tmp_path 隔离库）；
+   - 结构与边界变更：新增表/状态机/全局 blocker、恢复已退役影刀/旧任务生成链，或发现需求冲突（显式提出 BOUNDARY CONFLICT）。
+3. 并行与输出纪律：跨平台代码调研、独立平台 Parser 与离线脱敏测试可使用 subagents 并行，真机桌面与正式库严禁并行。汇报结论先行、表达自然自包含（不省略关键风险边界，也不泄漏内部推理缩写），严禁在计划或状态页追加日记流水账，严禁改动 docs/evidence/ 哈希锁定文件。
 """
 
-# 5. Workspace Write Sandbox Boundaries
-# - Keep outbound network disabled inside default sandbox so unit/replay tests stay deterministic.
+# 5. Workspace Write Sandbox Boundaries (offline deterministic tests by default)
 [sandbox_workspace_write]
 network_access = false
 exclude_tmpdir_env_var = false
 
 # 6. Windows Shell Environment & Secret Redaction Policy
-# - Enforces strict UTF-8 I/O on Windows PowerShell/Python to prevent Chinese mojibake.
-# - Defaults PRA_ENV to "test" so ad-hoc CLI calls never hit production defaults.
-# - Strips host credential/token/webhook variables from subprocess environments.
+# - Enforces UTF-8 I/O on Windows PowerShell/Python to prevent Chinese mojibake.
+# - Sets PRA_ENV="test" to align with Core CI pytest defaults (not a live-DB security boundary).
+# - Strips host credential/token/webhook env vars from subprocesses.
 [shell_environment_policy]
 ignore_default_excludes = false
 exclude = [

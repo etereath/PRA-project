@@ -1,96 +1,99 @@
 # PRA 多 Agent 统一开发规格说明（Agent Development Spec）
 
-角色：Canonical / Cross-Agent Architecture & Engineering Specification。适用于参与本项目的全部 AI 编码与研究 Agent（包括但不限于 OpenAI Codex、Google Antigravity、Claude Code、Cursor 及其派生的并行 Subagents）。
+角色：Canonical / Cross-Agent Architecture & Engineering Specification。适用于参与本项目的全部 AI 编码与研究 Agent（OpenAI Codex、Google Antigravity、Claude Code、Cursor 及并行 Subagents）。
 
-产品硬边界见 [Owner Product Boundary](owner_product_boundary.md)，业务定义见 [业务合同](business_contract.md)，实时任务位置见 [当前状态](project_current_status.md)。
+硬边界与 D1–D6 裁决见 [Owner Product Boundary](owner_product_boundary.md)，阶段路线总表见 [产品定位与主路线图](project_overview.md#2-阶段演进与主路线图p0--p4)，实时状态见 [当前状态](project_current_status.md)。
 
 ---
 
-## 1. 系统定位与三层解耦架构（强制约束）
+## 1. 轻量家庭农场定位与三层解耦架构（强制）
 
-PRA 服务于约 10 人规模的家庭农场（<=3 名管理者，每平台单受控经营账号）。系统按 **“P1 全面去影刀迁原生 Windows UIA + 多平台读写并行 → P2 Web 端上线稳定运行 → P3 作为 `farm-assistant-foundation-poc` 子项目供数与承接指令 → P4 远期微信小程序”** 路线演进。
-
-为确保当前 `Operations Web`、P3 主项目子系统 API 与远期小程序共用同一核心且零重构，代码严格实行**三层职责解耦**：
+PRA 服务约 10 人家庭农场（1～3 名管理者，每平台单受控账号）。为保证当前 `Operations Web`、P3 `farm-assistant-foundation-poc` 子项目接口与远期小程序共享同一核心且零重构，代码严格实行三层解耦：
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ 1. 接入与表现层 (Presentation / External Facade)                        │
 │    • 当前现役：app/operations_web/*（薄 HTML 渲染、表单解析、Cookie/CSRF）│
 │    • P3 演进：面向 farm-assistant-foundation-poc 的无状态 JSON API 路由 │
-│    【禁令】严禁在本层编写业务资格判断、价格计算、锁释放或直接 SQL 操作  │
+│    【禁令】严禁在本层编写业务资格判断、价格计算、写锁释放或直接 SQL 操作│
 ├─────────────────────────────────────────────────────────────────────────┤
 │ 2. 核心业务应用与确定性账本层 (Application Services & Safety Spine)     │
 │    • app/services/* + app/repositories/* + SQLite Runtime (Schema v20+) │
-│    • 统一承载：供给/结余、当前销量选择、19:00 日结唯一扣库存、人工/外部 │
-│      指令校验、持久交接 (TaskExecutionCoordinator)、写锁、唯一 RECONCILE│
-│    【要求】所有输入输出使用显式结构化 dataclass/DTO，绑定主体与幂等键   │
+│    • 统一承载：供给/结余、当前销量选择、DailyClosingService 唯一扣账、  │
+│      人工/外部指令校验、持久交接 (TaskExecutionCoordinator)、文件队列   │
+│      Importer/Watchdog/围栏、写锁、唯一 RECONCILE                       │
+│    【要求】输入输出使用显式结构化 dataclass/DTO，绑定主体与幂等键       │
 ├─────────────────────────────────────────────────────────────────────────┤
-│ 3. 平台原生 Windows UIA 适配与执行层 (Platform UIA Readers & Executors) │
-│    • app/adapters/* + app/uia_process.py（蚂蚁花团 / 锦成 / 寻梦 / ...） │
-│    • 统一承载：桌面互斥、有界子进程、窗口与控件树语义定位、标准 Capture │
-│      采集及“写前读→比对 expected_old→单次提交→独立写后回读”原子动作     │
-│    【禁令】严禁新增影刀 (ShadowBot/xbot) 依赖；严禁在驱动层吞掉不确定态 │
+│ 3. 平台原生 Windows UIA 适配与单一写 Worker 层                          │
+│    • app/adapters/* + app/uia_process.py + 单一纯 UIA 写 Worker         │
+│    • 统一承载：Local\ 内核桌面互斥、有界子进程、控件树语义定位、标准    │
+│      Capture 采集及“写前实读→expected_old→单次提交→独立回读”原子动作    │
+│    【禁令】严禁新增影刀 (ShadowBot/xbot) 耦合；严禁吞掉不确定态         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 2. 原生 Windows UIA 平台读写与上下架接入规范
+## 2. 原生 Windows UIA 平台读写与写执行器契约
 
-### 2.1 共用桌面互斥与有界子进程生命周期
-Windows 桌面焦点、鼠标键盘与微信小程序宿主（`WeChatAppEx`）属于**单机全局排他物理资源**：
-1. **跨进程系统互斥锁**：所有会触发窗口激活、页面切换、滚动或输入点击的 UIA Reader（只读扫描）与 UIA Executor（改价/上下架/可售量/对账），必须接入同一套跨进程 Windows 命名内核互斥锁与 Job Object 有界子进程机制（基于 `app/uia_process.py` 演进统一）。
-2. **防孤儿点击**：导航/写子进程必须绑定 kill-on-close Job Object 及绝对截止时间（deadline）；父进程超时、异常退出或收到停止信号时，子进程必须立即终止且不得残留后续点击。
-3. **不争抢人工焦点**：每步关键动作前核验前台目标窗口与业务页面锚点；若检测到人工切走焦点、锁屏或意外弹窗，立即安全中止本轮（提交前归为未启动失败，提交后归为 `UNKNOWN`），不得循环强抢焦点。
-4. **桌面锁不等于业务写锁**：释放桌面互斥锁只代表让出物理屏幕；若写操作处于 `UNKNOWN`，对应 SKU 的业务写锁必须继续保持，直至唯一 `RECONCILE` 或满足停止证明的管理员零写兜底完成。
+### 2.1 三级锁层级、桌面互斥与验证码人工接管
+Windows 桌面焦点、键鼠与微信小程序宿主（`WeChatAppEx`）是单机全局排他物理资源。所有触碰桌面的读采集与写执行必须遵守以下极简且防死锁的锁模型：
+
+1. **固定锁获取层级**：**`业务写锁（DB） → UI 租约（DB，automation_runs） → 本地内核互斥锁（Local\PRA.Desktop.UIA.v1）`**。
+   - 命名空间固定为 **`Local\`**（正式计划任务、Web 与手工 CLI 均运行在同一普通非管理员交互桌面会话 `Interactive / Limited`，无 `SeCreateGlobalPrivilege` 创建 `Global\`）；
+   - 等待 `Local\PRA.Desktop.UIA.v1` 时**严禁持有 SQLite 写事务**，等待须设有限超时（拒绝无限阻塞）；
+   - 桌面互斥锁释放不等于业务写锁释放；`UNKNOWN` 写锁必须由 `RECONCILE` 或满足停止证明的管理员零写兜底释放。
+2. **优先级与单次持有上限**：写执行 / `RECONCILE` > 历史日结 > Light / Full 扫描；长扫描（如 Full）在页间或平台间让出点检查超时，单次持有不超过有界截止时间（deadline），导航子进程绑定 kill-on-close Job Object，防止父进程崩溃后残留点击。
+3. **`WAIT_ABANDONED` 语义（职责解耦）**：若获取到 `WAIT_ABANDONED`，说明上一个持有者异常崩溃、当前屏幕页面未知。后继进程**只需执行 UI 复位（返回已知首页锚点或重进目标小程序）**后再读/写，不需要自行猜测前任是否写操作——崩溃写任务的 `FAILED` vs `UNKNOWN` 权威判定由既有 `ShadowBotQueueWatchdog` 依据心跳超时与 `working/*.phase.json` 完成。
+4. **手机验证码/登录人工接管（不新建调度暂停状态机）**：Windows 内核互斥锁只阻塞其他 PRA 自动化进程，**绝不阻塞人类鼠标键盘**。因此当写 Worker 进入 `LOGIN_VERIFICATION_REQUIRED`（既有 10 分钟超时上限）时，**继续持有 `Local\PRA.Desktop.UIA.v1`、停止一切自动键鼠操作**，仅低频只读轮询首页锚点是否出现；全机其他 UIA 进程自然等待，一旦 Worker 超时或崩溃由 OS 自动释放锁，零孤儿状态。各平台受控账号凭据统一存放在运行机 **Windows Credential Manager**。
 
 ### 2.2 平台只读采集规范（Product / Current Sales / Historical Closing）
-新增或扩展任一平台的只读 UIA 适配器时，必须满足：
-- **范围与日期实读验证**：显式选择或核验页面实际展示的交易日/送货日/场次，不得把标题文案或残留旧日列表当成目标日数据（如锦成凌晨相对标签核验、蚂蚁 18:00–00:00 明日备货与 00:00 后今日供应切换）。
-- **完整性证明**：列表必须具备可验证的尾标（`NO_MORE` / `TRUSTED_EMPTY`）或经批准的组汇总精确对账（如 `JINCHENG_RECONCILED`）；未冻结或无尾标的非空数据只能记为 `PARTIAL`，严禁伪填 `scope_complete=True`。
-- **失败不补零**：超时、断网、登录失效或树节点缺失时返回明确错误码，保留上一份合格观察及其新鲜度状态，严禁生成 `0` 销量或清空在售状态。
+- **范围与日期实读验证**：显式选定并回读页面实际日期/送货日/场次，不得以标题文案或残留旧日列表冒充目标日。
+- **完整性证明**：列表须具备可验证尾标（`NO_MORE` / `TRUSTED_EMPTY`）或经批准的组汇总精确对账（如 `JINCHENG_RECONCILED`）；未冻结或无尾标的非空数据保留为 `PARTIAL`，严禁伪填 `scope_complete=True`。
+- **失败不补零**：超时、断网、登录失效或关键树缺失时返回明确错误码，保留上一份合格观察及新鲜度状态，严禁补零。
 
-### 2.3 平台写执行与上下架规范（替代影刀 Worker）
-每个平台的 `UPDATE_PRICE`、`SET_ONLINE`、`SET_OFFLINE`、`UPDATE_EXPOSURE` 与 `RECONCILE` 必须完全复用既有 `TaskExecutionCoordinator`、尝试级围栏（attempt-bound fence）、结果 Importer 与回执协议，并在驱动层严格执行五步闭环：
-1. **前置围栏与请求核验**：校验 attempt 租约与未过期授权，拒绝重放已被隔离（quarantined/fenced）的历史请求。
-2. **写前实读与 `expected_old` 核对**：定位唯一匹配的 `platform_product_identity`，读取当前真实价格、上下架状态与可售量；若与授权绑定的 `expected_old` 不一致、商品出现多条歧义或控件不可读，**必须在发生任何修改前以 `zero-write` 退出**。
-3. **显式隔离平台联动副作用（关键红线）**：
-   - **蚂蚁花团**：冷启动/重登必须显式切至「员工账号」模式并确认身份标签；遇手机验证码写入 `LOGIN_VERIFICATION_REQUIRED` 交由既有通知与人工输入衔接，不剪贴板填密、不无限重试。
-   - **锦成**：严格区分页面的「供货价」「平台售价」「结算价」字段，仅修改并回读管理员明确授权的目标价格字段，严禁跨口径误写。
-   - **寻梦**：库存/可售量面板与「代卖设置」同页，且「补货」可能自动触发下架商品重新上架；执行器在修改可售量或价格前必须核验并锁死同面板其他开关状态，未获授权严禁连带改变上下架或代卖属性。
-4. **单次提交与独立写后回读**：一个 attempt 最多点击一次最终确认/保存按钮；提交后刷新或重读目标商品行，独立验证目标字段已变为 `target` 且未产生非预期联动变更，生成标准 `WRITTEN` 回执。
-5. **提交后异常一律 `UNKNOWN`**：点击提交动作一旦发出，若后续回读超时、窗口崩溃或内容不符，严禁在同一 attempt 内第二次点击提交，也严禁猜测失败，必须如实上报 `UNKNOWN / NEEDS_RECONCILIATION` 交由唯一 `RECONCILE` 处理。
+### 2.3 纯 UIA 写执行器契约（D1 方案 A + D2/D3 副作用红线）
+1. **分派与队列边界（D1 方案 A）**：
+   - 新建单一纯 Windows UIA 写 Worker，直接替代影刀 Worker 消费既有持久化文件队列协议（`inbox/*.ready.json → working/*.phase.json → results/*.result.json → Importer / Watchdog / 围栏`），`TaskExecutionCoordinator` 保持不变；
+   - `(platform_name, action_type)` 执行器注册表置于该 Worker 内部，**按 `(platform_name, action_type)` 显式启用白名单管理（未通过实机验收的平台/动作默认禁用）**；
+   - 请求 JSON 增加**可选向后兼容字段 `executor_kind`**（`"WINDOWS_UIA"` | `"SHADOWBOT"`；缺省等价 `"SHADOWBOT"` 且不改变缺省时的 `instruction_hash`，确保 Core CI 全部历史哈希证据 100% 兼容）；UIA Worker 严格只认领 `executor_kind == "WINDOWS_UIA"` 的请求，并与冷备影刀抢同一把队列停止锁实现互斥。
+2. **明确“提交点”与五步安全闭环**：
+   - **提交点定义**：第一个可能产生服务端写副作用的确认点击动作，对应既有队列阶段文件 **`SUBMIT_INTENT_RECORDED`**（点击前必须先落盘该 phase）；
+   - **提交点前（Zero-Write 边界）**：核验围栏与窗口/商品身份、实读 `expected_old`、核验同面板开关；遇定位歧义、旧值不符、焦点切走或任何未建模意外弹窗，**严禁点击确认按钮，一律在提交点前 `zero-write` 失败**；
+   - **提交点及之后**：一个 item operation 最多点击一次最终确认；越过 `SUBMIT_INTENT_RECORDED` 后若发生崩溃、超时、意外弹窗或回读不符，一律判为 **`UNKNOWN / NEEDS_RECONCILE`**，严禁二次点击或自动切影刀重试；
+   - **批量写边界**：批次中每个商品为独立 operation 与独立提交点；任意一项变为 `UNKNOWN` 后，批次剩余未执行项一律 `zero-write` 中止（`NOT_ATTEMPTED`），不影响已完成项的独立回执。
+3. **版本遥测与结构锚点自检**：
+   - 记录可观察到的微信客户端 / WMPF / 小程序版本号到日志与回执用于排障告警，**不因无害版本号字符串跳变硬禁写操作**；写安全由写前 UIA 结构锚点核验与 `expected_old` 实读兜底（节点失效必然在提交前 `zero-write` 失败，连续结构锚点失败再自动告警降级）。
+4. **分平台表单与副作用硬红线**：
+   - **蚂蚁花团**：冷启动/重登须切至「员工账号」并确认身份标签，严禁剪贴板填密；同时覆盖「上架中」与「待上架」两套独立改价/改库存/上下架确认弹窗，核对二次确认弹窗提示文本中的商品与等级。
+   - **锦成**：`UPDATE_PRICE` 固定只改**供货价**（D2），写后回读明确允许**平台售价/结算价随供货价自动重算的派生字段白名单**；绝不拨动编辑页「退货转代卖」开关（提交前后各读一次，变化即失败/UNKNOWN），防范整表提交回写旧库存/媒体字段，正确识别「待激活」与「售罄≠下架」。
+   - **寻梦**：`UPDATE_PRICE` 固定只改**供货价**（D2）；执行器**从不拨动**同面板「补货自动上架」与「退货转代卖」开关，提交前后各读一次；若检测到「补货自动上架」开启则零写拒绝并通知管理员在 App 内关闭；`UPDATE_EXPOSURE` 回读确认可售量生效且上下架状态未变后，由管理员经 Web 快捷入口手动发起普通 `SET_ONLINE` 任务二次确认（D3 方案 (a)，不复活旧自动 `task_generation`）。
 
 ---
 
-## 3. 多 Agent / Subagent 并行协作协议
-
-在推进 P1 多平台读写开发及后续维护时，不同 Agent 或同一会话内的并行 Subagent 必须遵守以下分工边界：
+## 3. 多 Agent / Subagent 并行协作与共享文件约束
 
 | 工作类型 | 是否允许并行 | 执行约束 |
 |---|---|---|
-| 跨平台代码调研、日志/脱敏样本分析、架构方案比对 | **允许并行** | 使用只读 Subagent，直接返回文件路径、行号与结论摘要 |
-| 不同平台的纯解析器（Parser）、UIA Adapter 逻辑、脱敏控件树单测（如 `mayi` vs `jincheng` vs `xunmeng`） | **允许并行** | 按平台隔离模块（`app/adapters/<platform>_*.py`）或使用独立 Git worktree；修改共享文件（如 `order_observation.py`、`pyproject.toml`）由主协调 Agent 统一收口 |
-| 独立临时 SQLite 库上的定向单元测试（`<=4` 个文件） | **允许并行** | 各自使用 `tmp_path` 隔离数据库，严禁共用固定文件名 |
-| **真机 Windows UIA 桌面导航、微信窗口操作、登录验证** | **严禁并行（强制串行）** | 同一时刻全机最多 1 个进程触碰桌面，且须取得用户本轮实机授权 |
-| **本机正式运行库（`data/runtime/`）读写与宿主启停** | **严禁并行（强制串行）** | 仅主 Agent 在获得用户明确生产操作授权后按标准停启流程单点执行 |
+| 跨平台代码调研、脱敏样本分析、方案比对 | **允许并行** | 使用只读 Subagent，返回文件路径、行号与摘要 |
+| 独立平台 UIA Adapter / Parser / 脱敏控件树单测（`mayi` / `jincheng` / `xunmeng`） | **允许并行** | 各自开发 `app/adapters/<platform>_*.py` 与独立测试文件，使用 `tmp_path` 临时库 |
+| **共享核心文件修改**（`app/runtime_schema.py`、`app/enums.py`、`app/services/order_observation.py`、Automation job 注册表、`pyproject.toml`、`MANIFEST.in`、`scripts/run_linux_core_tests.py`） | **主协调 Agent 串行收口** | **Schema 版本号由主协调 Agent 统一分配**（严禁两条并行轨道同时占用下一个版本号如 `v21`） |
+| **真机 Windows UIA 桌面导航、微信操作、登录验码** | **严禁并行（强制串行）** | 全机同一时刻最多 1 个进程碰桌面，按 [实机窗口 SOP](development_workflow.md#8-实机验证窗口-sop) 执行 |
+| **正式运行库读写与 `base-dev-01` 远端变更** | **严禁并行（强制串行）** | 注意本机历史正式库 `D:\PRA project\data\runtime\pra_runtime.sqlite3` 处于 `workspace-write` 沙盒可写范围内，未授权严禁触碰；目标机 `base-dev-01` 正式库隔离于 `D:\PRA_Runtime\data\` |
 
 ---
 
-## 4. 面向 `farm-assistant-foundation-poc` 子项目化的接口预留准则
+## 4. 面向 `farm-assistant-foundation-poc` 子项目化的接口预留准则（P3）
 
-后续新增或重构 `app/services/*` 接口时，必须确保其天然满足 P3 主项目调用及远期小程序接入要求：
-
-1. **上行供数 DTO 必备语义**：任何对外暴露的当前销量、商品观察、供给参考或日结查询结果，必须显式包含 `platform_name`、`trade_date`、`observed_at` / `as_of`、`fresh_until`、`coverage_status`（如 `ACCEPTED` / `PARTIAL` / `UNAVAILABLE`）、`health_severity`（`S0`～`S4`）及不可变证据引用（batch ID / content SHA-256），让上游主项目能够准确判断数据新鲜度与不确定性。
-2. **下行指令承接 DTO 必备语义**：主项目下发改价/上下架/可售量指令时，服务层入口统一接收显式 `caller_principal`、`origin`（区分 `HUMAN_WEB` 与上游系统来源）、`idempotency_key`、`platform_name`、`internal_sku`、`action_type`、`expected_old`、`target_value` 与 `expires_at`；底层完全复用同一套 `Task` 创建、授权交接与 `TaskExecutionCoordinator` 调度管道，不维护两套写执行逻辑。
-3. **无状态认证与安全边界**：核心服务层不依赖浏览器 Session 对象或全局变量；Web 层负责 Cookie/CSRF 转换，未来 P3 JSON API 层负责服务端 Token/签名鉴权并映射为受控主体传入同一服务方法。
+1. **上行供数 DTO（仅约束 P3 Read Facade）**：P3 新增对外供数 Read Facade 的 DTO 须显式包含 `platform_name`、`trade_date`、`observed_at` / `as_of`、`fresh_until`、`coverage_status`、`health_severity`（`S0`～`S4`）与证据引用（batch ID / SHA-256）。**P1 期间不需要为满足 P3 规范强行回补现有内部服务 DTO**，恪守克制抽象。
+2. **下行指令承接（P3 Command Intake Facade）**：主项目下发 `UPDATE_PRICE` / `SET_ONLINE` / `SET_OFFLINE` / `UPDATE_EXPOSURE` 统一绑定 `caller_principal`、`origin`、`idempotency_key`、`platform_name`、`internal_sku`、`expected_old`、`target_value` 与 `expires_at`，100% 复用既有 `Task`、持久交接与 UIA 写 Worker 管道。**P3 启动前待负责人明确裁决**：上游主体的能力范围，以及风险增加类指令（如 `SET_ONLINE`、降价）是否强制人工二次确认。
 
 ---
 
-## 5. 标准 Agent 任务交接与汇报格式
+## 5. 标准 Agent 交接汇报格式
 
-任何 Agent 完成一轮开发任务时，最终输出须自包含、结论先行（不残留内部思考缩写），并固定交代四项事实：
-1. **交付目标与实际改动**：修改/新增的核心文件路径与职责变化；
-2. **定向验证证据**：实际运行的命令、通过用例数与耗时（如 `pytest -q tests/xxx.py -> 18 passed in 3.2s`、`ruff check`、打包/编码检查结果）；
-3. **跨平台与安全自检**：是否影响 `Linux Core` 导入、打包白名单或既有写安全边界；
-4. **明确未验边界**：如“仅完成脱敏控件树回放，尚未执行真机微信窗口验证 / 未推送远端”，绝不将离线单测表述为实机验收通过。
+每轮任务收尾须结论先行、表达自然自包含（不残留内部思考缩写），固定交代：
+1. **实际改动**：核心文件路径与职责变化；
+2. **定向验证证据**：命令、通过数与耗时（如 `pytest -q tests/xxx.py -> 21 passed in 9.9s`、`ruff check`、UTF-8/链接检查）；
+3. **跨平台与安全自检**：`Linux Core` 导入隔离、`MANIFEST.in` / `verify_packaging.py` 合规性及安全红线核对；
+4. **明确未验边界**：如实标注未运行全量测试、未触碰实机微信/正式库、未推送远端。

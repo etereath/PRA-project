@@ -12,7 +12,7 @@
 | 等待人工授权 | Human + Operations Web workflow | prepare/submit、supersede/cancel/expire；后台不扫描所有 pending 自动执行 |
 | 最终确认后的可靠交接 | Execution Authorization + 最小持久 continuation | 可由持久事实决定继续、跟踪已有发布、重新确认或终止 |
 | 持久 execution continuation | TaskExecutionCoordinator，托管现有长期 Queue Service | 重新发现、blocker re-evaluation、publish/result/terminal、UNKNOWN/RECONCILE；不新建 daemon |
-| UI 副作用、结果和超时 | 既有 v4/v5 账本、Queue、Importer、Watchdog + **P1 原生 Windows UIA 执行器**（替代影刀 Worker） | 共用跨进程桌面 UIA 互斥锁；保持写前读取/旧值比较/写后独立回读和唯一 RECONCILE |
+| UI 副作用、结果和超时 | 既有 v4/v5 账本、Queue、Importer、Watchdog + **单一纯 Windows UIA 写 Worker**（本机影刀冷备至 P2 冻结，`base-dev-01` 零影刀） | 复用既有文件队列协议与 `SUBMIT_INTENT_RECORDED` 阶段边界，请求带可选 `executor_kind`；共用 `Local\PRA.Desktop.UIA.v1` 桌面互斥锁 |
 | 定期 Observation/Closing/恢复校准 | Automation Service | READ_ONLY 排程与资源协调；不成为普通销售写 Controller |
 | Observation Health | Automation 侧 ObservationHealthService | provider/cadence/fallback/recovery；Incident 严重度不授予平台写权限 |
 | Product Master | 13.7-2B 后的 Runtime DB + 版本化管理 Service | cutover 前仍由 `products.xlsx` 负责；不复制实物库存、不隐式回退工作簿 |
@@ -23,7 +23,7 @@
 | Supply | 统一供给事实选择责任 | 同日最高阶段覆盖，Carryover 独立；不为三个 stage 建三个子系统 |
 | 实物库存 | 现有唯一 DB Inventory authority | Exposure 不写实物；physical/accounting event 契约另行明确 |
 | Review/通知 | 既有 Review/Token/Outbox | 按类型区别授权、Closing S2、Observation 与价格保护，复用通道 |
-| 平台 UI 定位与驱动 | 各平台原生 Windows UIA Reader / Executor（过渡期保留影刀直至 P1 切流退役） | 定位语义留在平台 Adapter 内，绑定有效映射与商品核验，不是独立业务权威 |
+| 平台 UI 定位与驱动 | 各平台原生 Windows UIA Reader / 单一 UIA 写 Worker 内部分派执行器（本机影刀冷备，`base-dev-01` 零影刀） | 定位语义留在平台 Adapter 内，绑定有效映射与商品核验，不是独立业务权威 |
 | blocker enforcement | 既有 Authorization / Coordinator / Observation Health / Queue 宿主 | 使用共同结构化 scope/category；不新建平行 Queue、Review 状态机或 blocker daemon |
 
 逻辑责任不等于必须新建表、类或状态机。先审计 Task/origin/history、v4/v5 batch、operation、execution_attempt、receipt、Automation Event 的承载能力。
@@ -33,7 +33,7 @@
 | 对象 | 13.7-2A 冻结输入 | cutover owner、触发与完成证据 |
 |---|---|---|
 | Product Master | 新 SKU 只建立版本化商品身份；缺少库存事实显示 `NOT_INITIALIZED`，不得自动建立 0 balance | 2B 实施者；additive schema、受控 import、shadow compare 后，全部正式 Runtime consumers 同 gate 读 DB snapshot/version |
-| Platform Mapping | configured target `account_id` 由负责人/部署配置显式提供；active session binding 由 Adapter/Executor/登录链另行证明；唯一性为同一 platform/account/product identity 与有效期内最多一个 VERIFIED SKU | 2B 实施者；切换证据包括 direct-reader inventory、旧新解析逐项对比、identity/mapping generation、derived locator digest、target/session binding contract 与 rollback 演练 |
+| Platform Mapping | 单受控账号边界下唯一性为同一 `(platform_name, platform_product_identity_digest)` 与有效期内最多一个 VERIFIED SKU（现有 `account_id` 仅作存储层兼容字段，不建设 active session/account binding 证明） | 2B 已合流落地；切换证据包括 direct-reader inventory、旧新解析对比、mapping generation 与 rollback 演练 |
 | Price / Listing Rules | 继续 workbook authority，Task/评估绑定规范化规则集 digest；本批不迁 DB | 现有 Operations Web / Automation owner；未来迁库另立任务，不因 2B 合入而切源 |
 | Physical Inventory | 既有 DB ledger 唯一 authority；Product Master 不写 balance | Inventory Application；初始化/入库分别保留 actor/source/idempotency，缺失不是 0 |
 | Observation | immutable evidence 是历史事实，qualified projection 是可失效的当前事实 | 2C 实施者；Operating fact qualification 覆盖 scope/identity/completeness/time/source integrity，Evidence delivery/archive health 单列；ACK/archive 局部失败不机械否定可验证事实 |
@@ -41,15 +41,15 @@
 
 2B 开工先枚举 Product/Mapping 的全部生产 direct readers，并把 Web/Manual Task/Authorization/Automation/Observation/Order mapping/Task generation/Queue/Executor/Importer/Emergency/Workflow/business-rule evaluation 等实际路径逐项标为 `CUTOVER` 或明确的 `OFFLINE/IMPORT/EXPORT/DIAGNOSTIC EXCEPTION`。切换后正式路径不得依赖旧 workbook 环境变量；例外不得进入正常运行 authority 或成为 fallback。
 
-Product/Mapping 回滚只允许把所有正式 consumers 原子恢复到一个已验证 authority。旧工作簿可作显式 import/export、离线诊断、history/rollback 工具；ShadowBot locator 是绑定 Runtime authority generation/digest 的派生执行 artifact。cutover 后若已有新的 authoritative master-data mutation 或依赖新 mapping 的平台副作用，则禁止静默回到旧 authority，改用 forward correction 或负责人显式维护/re-cutover。
+Product/Mapping 回滚只允许把所有正式 consumers 原子恢复到一个已验证 authority。旧工作簿可作显式 import/export、离线诊断、history/rollback 工具；平台执行定位配置绑定 Runtime authority generation，不得独立充当权威。cutover 后若已有新的 authoritative master-data mutation 或依赖新 mapping 的平台副作用，则禁止静默回到旧 authority，改用 forward correction 或负责人显式维护/re-cutover。
 
 ### 1.2 Blocker owner 与作用域
 
-Authorization 对新写、Coordinator 对 continuation/UNKNOWN、Observation Health 对 provider/account health 分别消费同一结构化 qualification/blocker context；运行期记录必须含 category、evidence refs、精确 scope、blocked/allowed operations、owner、自动释放条件和人工恢复路径。Review 使用已有 `blocked_actions`，不得再以“同 SKU+platform 任意 pending Review”建立平行 blanket gate。
+Authorization 对新写、Coordinator 对 continuation/UNKNOWN、Observation Health 对 provider/platform health 分别消费同一结构化 qualification/blocker context；运行期记录必须含 category、evidence refs、精确 scope、blocked/allowed operations、owner、自动释放条件和人工恢复路径。Review 使用已有 `blocked_actions`，不得再以“同 SKU+platform 任意 pending Review”建立平行 blanket gate。
 
 真实写前必须在目标平台窗口内读取当前商品值并与 `expected_old` 比对，绑定 `platform_name`、`internal_sku`、`platform_product_identity` 及当前有效映射身份；按 [Owner Product Boundary](../owner_product_boundary.md) 不建设 `active session/account binding` 或页面身份认证层。窗口歧义、商品无法唯一定位或旧值不符时直接在提交前 `zero-write` 失败。
 
-作用域只能按 `Task → SKU+Action → SKU All Writes → Platform/Account Write Queue → Cross-platform System` 逐级证明。platform/account 全队列仅允许 GQB-1 Critical Business Risk、GQB-2 Observation Blindness、GQB-3 Critical Control Plane Failure、GQB-4 Side-effect/Identity Integrity Failure；仍应保留安全的 READ_ONLY、Recovery Calibration、唯一 RECONCILE、Health/diagnostics 与人工恢复。新增第五类或阻断无共享风险对象前必须先提交并获得接受的 Global Queue Blocker Proposal。
+作用域只能按 `Task → SKU+Action → SKU All Writes → Platform Write Queue → Cross-platform System` 逐级证明。单平台全队列仅允许 GQB-1 Critical Business Risk、GQB-2 Observation Blindness、GQB-3 Critical Control Plane Failure、GQB-4 Side-effect/Identity Integrity Failure（聚焦目标平台窗口/商品/映射/授权与唯一副作用边界，不含账号/会话证明）；仍应保留安全的 READ_ONLY、Recovery Calibration、唯一 RECONCILE、Health/diagnostics 与人工恢复。新增第五类或阻断无共享风险对象前必须先提交并获得接受的 Global Queue Blocker Proposal。
 
 ## 2. 三条主要旅程与恢复
 
@@ -96,8 +96,8 @@ Closing 需要 quantity、amount、order_created_at、purchase_sequence 及品�
 | IG-09 | Current Operating State/Commitment authority 生效时，Today/Quality/相关 Web 当前销售读模型同 gate 切换；旧 Summary 仅历史/legacy 展示 |
 | IG-10 | Platform capability 的 timezone、cutoff、订单 rollover、历史读取、实时 Provider、cadence、Closing offset、effective range/version/source 可追踪；复用 TimePolicy，不因此建配置中心或 selector DSL |
 | IG-11 | 14-B facade 只读/受控调用已存在的确定性接口，不成为 13.7 observation/execution/recovery owner 或前置依赖 |
-| IG-12 | Product/Mapping 从工作簿迁 Runtime DB 采用 additive schema、account-aware identity、shadow compare 和 explicit cutover；全部正式 Runtime consumers 同 gate 切换并逐项登记离线例外，无隐式 fallback；Product 新增不自动制造 0 库存事实 |
-| IG-13 | blocker 采用可证明的最小作用域；platform/account 全队列只允许 GQB-1～4，并保留安全恢复/READ_ONLY；第五类必须先经 Global Queue Blocker Proposal 接受 |
+| IG-12 | Product/Mapping 从工作簿迁 Runtime DB 采用 additive schema、single-account platform identity、shadow compare 和 explicit cutover；全部正式 Runtime consumers 同 gate 切换并逐项登记离线例外，无隐式 fallback；Product 新增不自动制造 0 库存事实 |
+| IG-13 | blocker 采用可证明的最小作用域；单平台全队列只允许 GQB-1～4，并保留安全恢复/READ_ONLY；第五类必须先经 Global Queue Blocker Proposal 接受 |
 
 原始依据：[G2](../reports/task13_6_2_g2_architecture_handoff_review_20260906.md)、[增量 G2](../reports/task13_6_2_g2_incremental_parallel_absorption_review_20260906.md)。原平行分析补充是采纳历史，不是另一个现役合同。
 
@@ -115,7 +115,7 @@ Closing 需要 quantity、amount、order_created_at、purchase_sequence 及品�
 | Daily Closing、成功锁定、retry/S2/admin maintenance | MISSING / ADAPT | 13.7；复用读取/Job/Event/Review，不包装旧 Settlement 生命周期 |
 | Daily Supply / Carryover | MISSING / ADAPT | 13.7；复用 HarvestForecast/录入资产，最高 stage 选择 |
 | DB physical inventory ledger | REUSE | 13.7 保留唯一实物 authority；不得被 Exposure 替代 |
-| `a3485af` Runtime Master Data repository/service/version/idempotency | ADAPT | 13.7-2B；重做 migration、account identity 与 Product/Inventory 分离，禁止整体 cherry-pick和空库 replacement |
+| `a3485af` Runtime Master Data repository/service/version/idempotency | ADAPT | 13.7-2B 已合入；采用 single-account platform identity 与 Product/Inventory 分离 |
 | `a3485af` listing qualification / READ_ONLY 接线 | ADAPT | 13.7-2C；拆分 Operating fact trust 与 ACK/archive health，按唯一 current candidate 选择合法 retry；不自行升级 global blocker；接 2B mapping snapshot |
 | `a3485af` Queue Read Model / structured blocker presentation | ADAPT | 13.7-2D；Current Queue 与 History 分离，重写 blanket blocker/cancel policy |
 | Settlement-driven sales baseline | ADAPT / CUTOVER RISK | 13.7 IG-05；并未 blanket retire 所有可能的 sales-driven accounting |
@@ -139,15 +139,9 @@ Closing 需要 quantity、amount、order_created_at、purchase_sequence 及品�
 
 IG-05 的库存记账事件选择是明确保留给 13.7 的实现契约；未裁决和证明 no-double-count 前不得切换相关实物扣减接线。Closing 成功本身不是扣实物理由。回滚可切 read path/Job/selector，但不删除 observation、Closing、Intent/Task/execution、旧 Summary/transaction 证据，也不重新同时启用两套 authority。
 
-## 6. 13.7 推荐推进方式
+## 6. 当前施工推进入口
 
-第一条纵切：1 SKU + 一次人工 UPDATE_PRICE，从 Intent/Task、Human Authorization、durable handoff，经既有 v4/Queue/Worker/Importer 到 terminal 与平台回读；至少覆盖 final-confirmation crash 或 restart/blocked recovery。若既有 Watchdog/Importer 已完整处理某段，Coordinator 只持久发现和投影，不复制其逻辑。
-
-随后先以 13.7-2A 冻结 authority/continuity 合同；2B Runtime Product/Mapping 与 2C Qualified Observation 可并行实现但均受 2A 接受门禁约束，2D Queue Continuity 以 2A 为准并消费 2B identity 与 2C qualification。再按依赖扩展 Exposure、rollover 后订单 Provider 的 Commitment、冻结期 Provider、Closing、Supply、Observation Health。存在 authority 重叠的路径先 shadow，验收后显式 cutover；不能因“旧链最后退役”让两套 authority 同时经营。Web 随切片接入，不最后才第一次联调。
-
-两处 Exposure/实物上限校验在相关 Exposure 行为受本切片影响时调整；不因它们是已知 gap，就要求纯 UPDATE_PRICE 首条纵切无条件同时完成 Exposure 改造。也不为所有 13.7 开发前置要求完成后续 Provider 或库存 cutover 的全部门槛。
-
-G2 未批准固定新增表集合、独立 Dispatch 状态机、Commitment 必须 snapshot 表、Closing 维护只能 generation 重扫、全面废除 sales-driven accounting，或按横向 Package A→G 逐个写完才集成。
+原 Task 13.7 分阶段施工建议已随 F1–F3 合流归档于 [archive/task13_7_slices/](../archive/task13_7_slices/)；当前唯一现役推进计划见 [P1 实施主计划](../plans/p1_uia_migration_and_multiplatform_plan.md)，完整路线表见 [产品定位与主路线图](../project_overview.md#2-阶段演进与主路线图p0--p4)。
 
 ## 7. 主项目 `farm-assistant-foundation-poc` 子系统接口与多平台边界
 
