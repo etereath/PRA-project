@@ -37,6 +37,7 @@ from app.operations_web.rendering import html, render_template, static_text
 from app.operations_web.security import Response, internal_error_response
 from app.operations_web.supply import render_supply, supply_url
 from app.services.daily_supply import DailySupplyService
+from app.services.multiplatform_portfolio import MultiplatformPortfolioService
 from app.services.daily_closing import DailyClosingService
 from app.operations_web.closing import render_closing
 from app.services.product_mapping import normalize_mapping_text
@@ -239,6 +240,8 @@ class OperationsWebApplication:
             if current_sales_expected_cadence is not None else None
         )
         self.daily_closing = DailyClosingService(container.runtime_repository) if current_sales_expected_cadence is not None else None
+        self.portfolio = MultiplatformPortfolioService(container.runtime_repository, master_data=self.master_data,
+                                                      daily_supply=self.daily_supply)
         inventory_alerts = InventoryAlertService(container.runtime_repository)
         self.inventory_application = InventoryApplicationService(
             container.runtime_repository,
@@ -778,6 +781,7 @@ class OperationsWebApplication:
                 ),
                 csrf_token=session.csrf_token,
                 task_scope_options=task_scope_options,
+                portfolio=self.portfolio.read(now=self.queries._now()),
                 task_preview=task_preview,
                 task_preview_token=task_preview_token if task_preview is not None else "",
                 task_receipt=(
@@ -1623,6 +1627,7 @@ class OperationsWebApplication:
         inventory_raw = self._first(form, "target_inventory").strip()
         return ManualTaskRequest(
             varieties=tuple(self._many(form, "varieties")),
+            internal_sku=self._first(form, "internal_sku"),
             grades=tuple(self._many(form, "grades")),
             platforms=tuple(self._many(form, "platforms")),
             action=self._first(form, "action"),

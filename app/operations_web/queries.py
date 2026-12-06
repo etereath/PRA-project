@@ -552,6 +552,7 @@ class OperationsQueryService:
                 if item.action_type
                 in {
                     TaskActionType.UPDATE_PRICE,
+                    TaskActionType.UPDATE_EXPOSURE,
                     TaskActionType.SET_ONLINE,
                     TaskActionType.SET_OFFLINE,
                 }
@@ -2584,6 +2585,7 @@ def _inventory_transaction_label(value: str) -> str:
 
 def _task_action_label(value: str) -> str:
     return {
+        "update_exposure": "调整平台可售量",
         "update_price": "改价",
         "set_online": "上架",
         "set_offline": "下架",
