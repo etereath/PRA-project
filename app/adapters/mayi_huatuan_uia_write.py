@@ -246,7 +246,11 @@ def _submit(ctx, port, item, card, operation, changes, *, detail_save=False):
     port.guard(tree, confirm)
     if item.get("task_expires_at"):
         _require(datetime.fromisoformat(item["task_expires_at"]) > ctx.worker.now(), "REQUEST_EXPIRED")
-    ctx.mark_submit_intent(item_id=item.get("item_id") if ctx.version != 1 else None, detail_save=detail_save)
+    ctx.check_expiry()
+    if ctx.worker.stopping():
+        raise UiaExecutionError("WORKER_STOPPING")
+    if not (detail_save and ctx.intent == "DETAIL_SAVE_INTENT_RECORDED"):
+        ctx.mark_submit_intent(item_id=item.get("item_id") if ctx.version != 1 else None, detail_save=detail_save)
     port.click(tree, confirm)
     clicked = ctx.worker.now().isoformat()
     if ctx.version == 5:
@@ -362,20 +366,32 @@ class MayiUiaWriteExecutor:
         output = ctx.outputs[ctx.index]
         output.update(observed_price_before_action=format(card.price, ".2f"), observed_inventory_before_action=card.inventory)
         if action == "set_online":
-            changes = {}
+            changes = []
             if item.get("target_price") is not None and _number(item["target_price"]) != card.price:
-                changes["price"] = _number(item["target_price"])
+                changes.append(("price", _number(item["target_price"])))
             if item.get("target_inventory") is not None and item["target_inventory"] != card.inventory:
-                changes["inventory"] = item["target_inventory"]
+                changes.append(("inventory", item["target_inventory"]))
             if changes:
-                operation = "edit" if len(changes) == 2 else next(iter(changes))
-                _submit(ctx, port, item, card, operation, changes, detail_save=True)
-                after = _locate(port, item)
-                _require(after.status == "offline" and after.price == changes.get("price", card.price)
-                         and after.inventory == changes.get("inventory", card.inventory), "MAYI_DETAIL_READBACK_MISMATCH")
-                card = after
-                output.update(detail_effect_state="VERIFIED", observed_price_after_detail_save=format(card.price, ".2f"),
-                              observed_inventory_after_detail_save=card.inventory)
+                # Mayi's full '编辑商品' form disables the supply-price EditControl (chevron sub-flow),
+                # so dual-field detail updates apply the verified card dialogs sequentially under one
+                # durable DETAIL_SAVE_INTENT_RECORDED boundary without ever opening '上架' on partial drift.
+                for operation, target_value in changes:
+                    _submit(ctx, port, item, card, operation, {operation: target_value}, detail_save=True)
+                    after = _locate(port, item)
+                    expected_price = target_value if operation == "price" else card.price
+                    expected_inventory = target_value if operation == "inventory" else card.inventory
+                    _require(
+                        after.status == "offline"
+                        and after.price == expected_price
+                        and after.inventory == expected_inventory,
+                        "MAYI_DETAIL_READBACK_MISMATCH",
+                    )
+                    card = after
+                output.update(
+                    detail_effect_state="VERIFIED",
+                    observed_price_after_detail_save=format(card.price, ".2f"),
+                    observed_inventory_after_detail_save=card.inventory,
+                )
         if action == "update_exposure":
             _submit(ctx, port, item, card, "inventory", {"inventory": item["target_inventory"]})
         else:

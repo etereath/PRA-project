@@ -48,7 +48,9 @@ def test_original_captures():
         tree = Tree(nodes(prefix + "_edit_modal"))
         fields, confirm = _edit_form(tree, card)
         assert Decimal(tree.nodes[fields["price"]]["value"].strip("￥")) == card.price
+        assert not tree.nodes[fields["price"]]["is_enabled"]
         assert int(tree.nodes[fields["inventory"]]["value"]) == card.inventory
+        assert tree.nodes[fields["inventory"]]["is_enabled"]
         assert tree.name(confirm) == "确定"
     for stem, card, op in (("offline_confirm_modal", c, "下架"), ("offline_confirm_modal_d", d, "下架"),
                            ("online_confirm_modal", c, "上架")):
@@ -191,7 +193,7 @@ class Replay:
             label = next(tree.name(i) for i in range(node - 1, tree.frame, -1)
                          if tree.name(i) in {"供货价格", "商品库存"})
             field = "price" if label == "供货价格" else "inventory"
-        assert tree.kind(node) == "EditControl"
+        assert tree.kind(node) == "EditControl" and tree.nodes[node]["is_enabled"]
         self.edits[field] = value
         self.modal[node]["value"] = value
         self.events.append("fill " + field)
@@ -268,14 +270,14 @@ def test_price(tmp_path, version, status):
     assert replay.confirmed == [("price", "SUBMIT_INTENT_RECORDED")]
 
 
-@pytest.mark.parametrize(("price", "stock", "op"), [
-    ("18.00", 0, None), ("19.00", 0, "price"), ("18.00", 3, "inventory"), ("19.00", 3, "edit"),
+@pytest.mark.parametrize(("price", "stock", "ops"), [
+    ("18.00", 0, ()), ("19.00", 0, ("price",)), ("18.00", 3, ("inventory",)), ("19.00", 3, ("price", "inventory")),
 ])
-def test_set_online(tmp_path, price, stock, op):
+def test_set_online(tmp_path, price, stock, ops):
     replay = Replay(status="offline")
     request = listing_request(replay, "set_online", target_price=price, target_inventory=stock)
     result = run(tmp_path, replay, request)
-    expected = [(op, "DETAIL_SAVE_INTENT_RECORDED")] if op else []
+    expected = [(op, "DETAIL_SAVE_INTENT_RECORDED") for op in ops]
     assert replay.confirmed == expected + [("上架", "ACTION_INTENT_RECORDED")], result
     item, = result["items"]
     assert (item["operation_result"], item["actual_status"], item["actual_inventory"], item["actual_price"]) == (
@@ -449,8 +451,25 @@ def test_detail_save_readback_failure_never_opens_online_dialog(tmp_path):
     replay.fault = "stale"
     request = listing_request(replay, "set_online", target_price="20.00", target_inventory=8)
     item, = run(tmp_path, replay, request)["items"]
-    assert (item["operation_result"], item["detail_effect_state"]) == ("NEEDS_RECONCILIATION", "UNKNOWN")
-    assert replay.confirmed == [("edit", "DETAIL_SAVE_INTENT_RECORDED")]
+    assert (item["operation_result"], item["detail_effect_state"], item["listing_effect_state"]) == (
+        "NEEDS_RECONCILIATION", "UNKNOWN", "NOT_STARTED")
+    assert replay.confirmed == [("price", "DETAIL_SAVE_INTENT_RECORDED")]
+    assert "上架" not in replay.events
+
+
+def test_dual_detail_second_dialog_failure_marks_detail_unknown_and_never_opens_online(tmp_path):
+    class SecondStepFailReplay(Replay):
+        def guard(self, tree, node):
+            if self.operation == "inventory" and tree.name(node) == "确认":
+                raise UiaExecutionError("WINDOWS_UIA_FOCUS_CHANGED")
+            super().guard(tree, node)
+
+    replay = SecondStepFailReplay(status="offline")
+    request = listing_request(replay, "set_online", target_price="20.00", target_inventory=8)
+    item, = run(tmp_path, replay, request)["items"]
+    assert (item["operation_result"], item["detail_effect_state"], item["listing_effect_state"]) == (
+        "NEEDS_RECONCILIATION", "UNKNOWN", "NOT_STARTED")
+    assert replay.confirmed == [("price", "DETAIL_SAVE_INTENT_RECORDED")]
     assert "上架" not in replay.events
 
 
