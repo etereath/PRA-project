@@ -1,0 +1,3779 @@
+{
+  "window": "蚂蚁花团供应商",
+  "nodes": [
+    {
+      "depth": 0,
+      "parent": null,
+      "control_type": "WindowControl",
+      "name": "蚂蚁花团供应商",
+      "automation_id": "",
+      "class_name": "Chrome_WidgetWin_0",
+      "rect": [
+        763,
+        37,
+        1481,
+        1362
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 1,
+      "parent": 0,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "Intermediate D3D Window",
+      "rect": [
+        772,
+        37,
+        1472,
+        1353
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": false
+    },
+    {
+      "depth": 1,
+      "parent": 0,
+      "control_type": "PaneControl",
+      "name": "蚂蚁花团供应商",
+      "automation_id": "",
+      "class_name": "RootView",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 2,
+      "parent": 2,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "NonClientView",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 3,
+      "parent": 3,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "MainWindowFrameView",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 4,
+      "parent": 4,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 5,
+      "parent": 5,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 6,
+      "control_type": "PaneControl",
+      "name": "Chrome Legacy Window",
+      "automation_id": "224720080",
+      "class_name": "Chrome_RenderWidgetHostHWND",
+      "rect": [
+        772,
+        37,
+        1473,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 7,
+      "parent": 7,
+      "control_type": "DocumentControl",
+      "name": "AppIndex",
+      "automation_id": "RootWebArea",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": "https://servicewechat.com/wx0000000000000000/1/page-frame.html",
+      "is_enabled": true
+    },
+    {
+      "depth": 8,
+      "parent": 8,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "external_container_left",
+      "class_name": "",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 8,
+      "parent": 8,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "container",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 10,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "background",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 10,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "page_stack",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1356
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 10,
+      "parent": 12,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "page-103",
+      "class_name": "page_wrapper",
+      "rect": [
+        771,
+        37,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 13,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "frame_container",
+      "rect": [
+        771,
+        36,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 14,
+      "control_type": "DocumentControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "page_frame",
+      "rect": [
+        771,
+        36,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 13,
+      "parent": 15,
+      "control_type": "DocumentControl",
+      "name": "Page-Frame",
+      "automation_id": "RootWebArea",
+      "class_name": "",
+      "rect": [
+        771,
+        36,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": "https://servicewechat.com/wx0000000000000000/1/page-frame.html",
+      "is_enabled": true
+    },
+    {
+      "depth": 14,
+      "parent": 16,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "scroll-page",
+      "rect": [
+        771,
+        36,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        62,
+        1192,
+        157
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 18,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-search__field search-index--van-search__field ",
+      "rect": [
+        811,
+        79,
+        1172,
+        141
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 19,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " field-index--van-field van-cell cell-index--van-cell van-cell--borderless cell-index--van-cell--borderless",
+      "rect": [
+        811,
+        79,
+        1172,
+        141
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 20,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-cell__left-icon cell-index--van-cell__left-icon van-icon icon-index--van-icon van-icon-search icon-index--van-icon-search",
+      "rect": [
+        811,
+        96,
+        839,
+        124
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 21,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        811,
+        96,
+        839,
+        124
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 22,
+      "control_type": "TextControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        811,
+        96,
+        839,
+        124
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 20,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-field__control field-index--van-field__control ",
+      "rect": [
+        845,
+        87,
+        1155,
+        132
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 24,
+      "control_type": "EditControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        845,
+        87,
+        1155,
+        132
+      ],
+      "toggle_state": null,
+      "value": "\n商品名称搜索",
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 25,
+      "control_type": "EditControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        845,
+        87,
+        1155,
+        132
+      ],
+      "toggle_state": null,
+      "value": "",
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 25,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "input-placeholder van-field__placeholder field-index--van-field__placeholder",
+      "rect": [
+        845,
+        87,
+        1155,
+        132
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 27,
+      "control_type": "TextControl",
+      "name": "商品名称搜索",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        845,
+        92,
+        998,
+        125
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-tabs tabs-index--van-tabs",
+      "rect": [
+        771,
+        156,
+        1472,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 29,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-sticky sticky-index--van-sticky",
+      "rect": [
+        771,
+        156,
+        1472,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 30,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-tabs--line tabs-index--van-tabs--line van-tabs__wrap tabs-index--van-tabs__wrap ",
+      "rect": [
+        771,
+        156,
+        1472,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 31,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "wx-scroll-view",
+      "rect": [
+        771,
+        156,
+        1472,
+        257
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 32,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "wx-scroll-view",
+      "rect": [
+        771,
+        156,
+        1472,
+        257
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 33,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-tabs__nav tabs-index--van-tabs__nav van-tabs__nav--line tabs-index--van-tabs__nav--line ",
+      "rect": [
+        771,
+        156,
+        1472,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 34,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-tabs__line tabs-index--van-tabs__line",
+      "rect": [
+        830,
+        226,
+        887,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 34,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "  van-ellipsis tabs-index--van-ellipsis van-tab tabs-index--van-tab van-tab--active tabs-index--van-tab--active",
+      "rect": [
+        771,
+        156,
+        947,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 36,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis tabs-index--van-ellipsis",
+      "rect": [
+        779,
+        156,
+        938,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 23,
+      "parent": 37,
+      "control_type": "TextControl",
+      "name": "上架中",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        823,
+        180,
+        895,
+        207
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 34,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-ellipsis tabs-index--van-ellipsis van-tab tabs-index--van-tab",
+      "rect": [
+        946,
+        156,
+        1122,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 39,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis tabs-index--van-ellipsis",
+      "rect": [
+        954,
+        156,
+        1113,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 23,
+      "parent": 40,
+      "control_type": "TextControl",
+      "name": "待上架",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        998,
+        180,
+        1070,
+        207
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 34,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-ellipsis tabs-index--van-ellipsis van-tab tabs-index--van-tab",
+      "rect": [
+        1121,
+        156,
+        1297,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 42,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis tabs-index--van-ellipsis",
+      "rect": [
+        1129,
+        156,
+        1289,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 23,
+      "parent": 43,
+      "control_type": "TextControl",
+      "name": "审核中",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1173,
+        180,
+        1245,
+        207
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 34,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-ellipsis tabs-index--van-ellipsis van-tab tabs-index--van-tab",
+      "rect": [
+        1296,
+        156,
+        1472,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 45,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis tabs-index--van-ellipsis",
+      "rect": [
+        1304,
+        156,
+        1464,
+        232
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 23,
+      "parent": 46,
+      "control_type": "TextControl",
+      "name": "未通过",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1348,
+        180,
+        1420,
+        207
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 29,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-tabs__track tabs-index--van-tabs__track van-tabs__track tabs-index--van-tabs__track",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "dropdown-menu-order",
+      "class_name": "",
+      "rect": [
+        779,
+        231,
+        1141,
+        316
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 49,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dropdown-menu__title menu-index--van-dropdown-menu__title ",
+      "rect": [
+        789,
+        258,
+        891,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 50,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis menu-index--van-ellipsis",
+      "rect": [
+        802,
+        258,
+        850,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 51,
+      "control_type": "TextControl",
+      "name": "排序",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        802,
+        260,
+        850,
+        287
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 49,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dropdown-menu__title menu-index--van-dropdown-menu__title ",
+      "rect": [
+        909,
+        258,
+        1011,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 53,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis menu-index--van-ellipsis",
+      "rect": [
+        923,
+        258,
+        971,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 54,
+      "control_type": "TextControl",
+      "name": "筛选",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        923,
+        260,
+        971,
+        287
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 49,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dropdown-menu__title menu-index--van-dropdown-menu__title ",
+      "rect": [
+        1030,
+        258,
+        1132,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 56,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis menu-index--van-ellipsis",
+      "rect": [
+        1043,
+        258,
+        1091,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 57,
+      "control_type": "TextControl",
+      "name": "等级",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1043,
+        260,
+        1091,
+        287
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "dropdown-menu-operation",
+      "class_name": "",
+      "rect": [
+        1148,
+        231,
+        1297,
+        316
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 59,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dropdown-menu__title menu-index--van-dropdown-menu__title ",
+      "rect": [
+        1148,
+        258,
+        1297,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 60,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-ellipsis menu-index--van-ellipsis",
+      "rect": [
+        1161,
+        258,
+        1257,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 61,
+      "control_type": "TextControl",
+      "name": "批量操作",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1161,
+        260,
+        1257,
+        287
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-icon icon-index--van-icon van-icon-add-o icon-index--van-icon-add-o",
+      "rect": [
+        1313,
+        257,
+        1346,
+        290
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 63,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1313,
+        257,
+        1346,
+        290
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 64,
+      "control_type": "TextControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1313,
+        257,
+        1346,
+        290
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "ml-10",
+      "rect": [
+        1354,
+        256,
+        1449,
+        291
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 66,
+      "control_type": "TextControl",
+      "name": "添加商品",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1354,
+        262,
+        1449,
+        289
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 17,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "scroll",
+      "rect": [
+        771,
+        315,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 68,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "scroll-view",
+      "rect": [
+        771,
+        315,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 69,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "wx-scroll-view",
+      "rect": [
+        771,
+        315,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 70,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "wx-scroll-view",
+      "rect": [
+        771,
+        315,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 71,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "wx--refresher--container--private",
+      "rect": [
+        771,
+        -1087,
+        1472,
+        316
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 72,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        189,
+        1472,
+        316
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 71,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-checkbox-group group-index--van-checkbox-group",
+      "rect": [
+        789,
+        334,
+        1454,
+        895
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "relative item--relative image_c item--image_c rd-6px item--rd-6px overflow-hidden item--overflow-hidden",
+      "rect": [
+        796,
+        347,
+        964,
+        516
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 75,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "image_c item--image_c",
+      "rect": [
+        796,
+        347,
+        964,
+        516
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 76,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-image image-index--van-image",
+      "rect": [
+        796,
+        347,
+        964,
+        516
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 23,
+      "parent": 77,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-image__img image-index--van-image__img",
+      "rect": [
+        796,
+        347,
+        964,
+        516
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        347,
+        1085,
+        384
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 79,
+      "control_type": "TextControl",
+      "name": "C级",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        353,
+        1026,
+        382
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 79,
+      "control_type": "TextControl",
+      "name": "艾莎",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1034,
+        353,
+        1085,
+        382
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-icon icon-index--van-icon van-icon-success icon-index--van-icon-success",
+      "rect": [
+        1399,
+        348,
+        1427,
+        383
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 82,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1399,
+        348,
+        1427,
+        383
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 83,
+      "control_type": "TextControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1399,
+        351,
+        1427,
+        379
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        392,
+        1070,
+        424
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 85,
+      "control_type": "TextControl",
+      "name": "白底粉边",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        397,
+        1070,
+        423
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "ml-10 item--ml-10",
+      "rect": [
+        1078,
+        392,
+        1153,
+        424
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 87,
+      "control_type": "TextControl",
+      "name": "20枝/扎",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1078,
+        397,
+        1153,
+        423
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "ml-10 item--ml-10",
+      "rect": [
+        1161,
+        392,
+        1261,
+        424
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 89,
+      "control_type": "TextControl",
+      "name": "已售 4984",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1161,
+        397,
+        1261,
+        423
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-24 item--text-24",
+      "rect": [
+        982,
+        432,
+        1071,
+        464
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 91,
+      "control_type": "TextControl",
+      "name": "库存",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1004,
+        437,
+        1049,
+        463
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-28 item--text-28 bg-hex-eef1f2 item--bg-hex-eef1f2 px-40 item--px-40 py-8 item--py-8 mt-5 item--mt-5 border-rd-10 item--border-rd-10",
+      "rect": [
+        982,
+        467,
+        1071,
+        510
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 93,
+      "control_type": "TextControl",
+      "name": "1",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1019,
+        473,
+        1034,
+        502
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1089,
+        431,
+        1156,
+        463
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 95,
+      "control_type": "TextControl",
+      "name": "价格：",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1089,
+        436,
+        1156,
+        462
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tag item--tag",
+      "rect": [
+        1155,
+        432,
+        1217,
+        463
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 97,
+      "control_type": "TextControl",
+      "name": "第8名",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1161,
+        438,
+        1210,
+        460
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-30 item--text-30 bg-hex-eef1f2 item--bg-hex-eef1f2 px-30 item--px-30 py-8 item--py-8 border-rd-10 item--border-rd-10 font-bold item--font-bold mt-5 item--mt-5",
+      "rect": [
+        1089,
+        466,
+        1217,
+        511
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 99,
+      "control_type": "TextControl",
+      "name": "23.00",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1118,
+        472,
+        1187,
+        503
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-white item--text-white sign-style item--sign-style px-10 item--px-10 rd-16 item--rd-16 py-4 item--py-4",
+      "rect": [
+        1312,
+        450,
+        1425,
+        492
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 101,
+      "control_type": "TextControl",
+      "name": "报名秒杀",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1321,
+        460,
+        1416,
+        487
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        901,
+        536,
+        1059,
+        587
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 103,
+      "control_type": "TextControl",
+      "name": "上视频专区",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        921,
+        550,
+        1040,
+        577
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        1077,
+        536,
+        1164,
+        587
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 105,
+      "control_type": "TextControl",
+      "name": "编辑",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1097,
+        550,
+        1145,
+        577
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        1182,
+        536,
+        1317,
+        587
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 107,
+      "control_type": "TextControl",
+      "name": "报名专区",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1202,
+        550,
+        1297,
+        577
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        1334,
+        537,
+        1420,
+        586
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 109,
+      "control_type": "TextControl",
+      "name": "下架",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1353,
+        550,
+        1401,
+        577
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "relative item--relative image_c item--image_c rd-6px item--rd-6px overflow-hidden item--overflow-hidden",
+      "rect": [
+        796,
+        637,
+        964,
+        805
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 111,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "image_c item--image_c",
+      "rect": [
+        796,
+        637,
+        964,
+        805
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 112,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-image image-index--van-image",
+      "rect": [
+        796,
+        637,
+        964,
+        805
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 23,
+      "parent": 113,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-image__img image-index--van-image__img",
+      "rect": [
+        796,
+        637,
+        964,
+        805
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        637,
+        1085,
+        674
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 115,
+      "control_type": "TextControl",
+      "name": "D级",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        643,
+        1026,
+        672
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 115,
+      "control_type": "TextControl",
+      "name": "艾莎",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1034,
+        643,
+        1085,
+        672
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": " van-icon icon-index--van-icon van-icon-success icon-index--van-icon-success",
+      "rect": [
+        1399,
+        638,
+        1427,
+        673
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 118,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1399,
+        638,
+        1427,
+        673
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 22,
+      "parent": 119,
+      "control_type": "TextControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1399,
+        641,
+        1427,
+        669
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        681,
+        1070,
+        713
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 121,
+      "control_type": "TextControl",
+      "name": "白底粉边",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        982,
+        686,
+        1070,
+        712
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "ml-10 item--ml-10",
+      "rect": [
+        1078,
+        681,
+        1153,
+        713
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 123,
+      "control_type": "TextControl",
+      "name": "20枝/扎",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1078,
+        686,
+        1153,
+        712
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "ml-10 item--ml-10",
+      "rect": [
+        1161,
+        681,
+        1261,
+        713
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 125,
+      "control_type": "TextControl",
+      "name": "已售 2833",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1161,
+        686,
+        1261,
+        712
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-24 item--text-24",
+      "rect": [
+        982,
+        722,
+        1071,
+        754
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 127,
+      "control_type": "TextControl",
+      "name": "库存",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1004,
+        727,
+        1049,
+        753
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-28 item--text-28 bg-hex-eef1f2 item--bg-hex-eef1f2 px-40 item--px-40 py-8 item--py-8 mt-5 item--mt-5 border-rd-10 item--border-rd-10",
+      "rect": [
+        982,
+        756,
+        1071,
+        800
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 129,
+      "control_type": "TextControl",
+      "name": "1",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1019,
+        763,
+        1034,
+        792
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1089,
+        721,
+        1156,
+        753
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 131,
+      "control_type": "TextControl",
+      "name": "价格：",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1089,
+        726,
+        1156,
+        752
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tag item--tag",
+      "rect": [
+        1155,
+        721,
+        1217,
+        752
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 133,
+      "control_type": "TextControl",
+      "name": "第4名",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1161,
+        728,
+        1210,
+        750
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-30 item--text-30 bg-hex-eef1f2 item--bg-hex-eef1f2 px-30 item--px-30 py-8 item--py-8 border-rd-10 item--border-rd-10 font-bold item--font-bold mt-5 item--mt-5",
+      "rect": [
+        1089,
+        755,
+        1217,
+        801
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 135,
+      "control_type": "TextControl",
+      "name": "20.58",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1118,
+        762,
+        1187,
+        793
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "text-white item--text-white sign-style item--sign-style px-10 item--px-10 rd-16 item--rd-16 py-4 item--py-4",
+      "rect": [
+        1312,
+        740,
+        1425,
+        782
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 137,
+      "control_type": "TextControl",
+      "name": "报名秒杀",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1321,
+        749,
+        1416,
+        776
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        901,
+        826,
+        1059,
+        876
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 139,
+      "control_type": "TextControl",
+      "name": "上视频专区",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        921,
+        840,
+        1040,
+        867
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        1077,
+        826,
+        1164,
+        876
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 141,
+      "control_type": "TextControl",
+      "name": "编辑",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1097,
+        840,
+        1145,
+        867
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        1182,
+        826,
+        1317,
+        876
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 143,
+      "control_type": "TextControl",
+      "name": "报名专区",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1202,
+        840,
+        1297,
+        867
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 74,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "button",
+      "rect": [
+        1334,
+        827,
+        1420,
+        875
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 145,
+      "control_type": "TextControl",
+      "name": "下架",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1353,
+        840,
+        1401,
+        867
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 71,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "status-index--text",
+      "rect": [
+        1039,
+        931,
+        1204,
+        968
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 147,
+      "control_type": "TextControl",
+      "name": "没有更多了",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1058,
+        937,
+        1185,
+        966
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 14,
+      "parent": 16,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "van-dialog",
+      "class_name": "",
+      "rect": [
+        771,
+        36,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 149,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-transition transition-index--van-transition van-overlay overlay-index--van-overlay  van-fade-enter-to transition-index--van-fade-enter-to van-fade-enter-active transition-index--van-fade-enter-active  ",
+      "rect": [
+        771,
+        36,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 15,
+      "parent": 149,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dialog dialog-index--van-dialog van-dialog--round-button dialog-index--van-dialog--round-button  van-scale-enter-to popup-index--van-scale-enter-to van-scale-enter-active popup-index--van-scale-enter-active   van-popup popup-index--van-popup van-popup--center popup-index--van-popup--center van-popup--safe popup-index--van-popup--safe",
+      "rect": [
+        827,
+        463,
+        1416,
+        713
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 151,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dialog__header dialog-index--van-dialog__header",
+      "rect": [
+        827,
+        463,
+        1416,
+        513
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 152,
+      "control_type": "TextControl",
+      "name": "提示",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1089,
+        474,
+        1154,
+        511
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 151,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dialog__message dialog-index--van-dialog__message van-dialog__message--round-button dialog-index--van-dialog__message--round-button van-dialog__message--hasTitle dialog-index--van-dialog__message--hasTitle",
+      "rect": [
+        827,
+        512,
+        1416,
+        588
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 154,
+      "control_type": "TextControl",
+      "name": "您确定下架【C级 艾莎】吗？",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        967,
+        529,
+        1276,
+        556
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 16,
+      "parent": 151,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dialog__footer--round-button dialog-index--van-dialog__footer--round-button van-goods-action action-index--van-goods-action van-goods-action--safe action-index--van-goods-action--safe",
+      "rect": [
+        827,
+        587,
+        1416,
+        713
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 156,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-dialog__button dialog-index--van-dialog__button van-hairline--right dialog-index--van-hairline--right",
+      "rect": [
+        867,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 157,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-goods-action-button button-index--van-goods-action-button van-goods-action-button--danger button-index--van-goods-action-button--danger van-goods-action-button--first button-index--van-goods-action-button--first",
+      "rect": [
+        876,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 158,
+      "control_type": "ButtonControl",
+      "name": " 取消 ",
+      "automation_id": "",
+      "class_name": "button-index--van-goods-action-button__inner van-dialog__cancel dialog-index--van-dialog__cancel  van-button weapp-button-index--van-button van-button--danger weapp-button-index--van-button--danger van-button--large weapp-button-index--van-button--large",
+      "rect": [
+        876,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 159,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        876,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 160,
+      "control_type": "TextControl",
+      "name": "  ",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        876,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 159,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-button__text weapp-button-index--van-button__text",
+      "rect": [
+        971,
+        625,
+        1026,
+        660
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 162,
+      "control_type": "TextControl",
+      "name": "取消",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        971,
+        626,
+        1026,
+        657
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 159,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        876,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 21,
+      "parent": 164,
+      "control_type": "TextControl",
+      "name": "  ",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        876,
+        600,
+        1122,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 17,
+      "parent": 156,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-goods-action-button button-index--van-goods-action-button van-goods-action-button--danger button-index--van-goods-action-button--danger van-goods-action-button--last button-index--van-goods-action-button--last",
+      "rect": [
+        1121,
+        600,
+        1367,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 18,
+      "parent": 166,
+      "control_type": "ButtonControl",
+      "name": " 确认 ",
+      "automation_id": "",
+      "class_name": "button-index--van-goods-action-button__inner van-dialog__confirm dialog-index--van-dialog__confirm  van-button weapp-button-index--van-button van-button--danger weapp-button-index--van-button--danger van-button--large weapp-button-index--van-button--large",
+      "rect": [
+        1121,
+        600,
+        1367,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 167,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1121,
+        600,
+        1367,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 168,
+      "control_type": "TextControl",
+      "name": "  ",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1121,
+        600,
+        1367,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 167,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "van-button__text weapp-button-index--van-button__text",
+      "rect": [
+        1216,
+        625,
+        1271,
+        660
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 170,
+      "control_type": "TextControl",
+      "name": "确认",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1216,
+        626,
+        1271,
+        657
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 19,
+      "parent": 167,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1121,
+        600,
+        1367,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 20,
+      "parent": 172,
+      "control_type": "TextControl",
+      "name": "  ",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1121,
+        600,
+        1367,
+        686
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 10,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tab_bar",
+      "rect": [
+        771,
+        1259,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 10,
+      "parent": 174,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "container",
+      "rect": [
+        771,
+        1259,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 175,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "border",
+      "rect": [
+        771,
+        1259,
+        1472,
+        1262
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 175,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tabbar_item tabbar_item_0",
+      "rect": [
+        771,
+        1259,
+        947,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 177,
+      "control_type": "ImageControl",
+      "name": "要获取缺失的图片说明，请打开上下文菜单。",
+      "automation_id": "",
+      "class_name": "icon",
+      "rect": [
+        835,
+        1272,
+        883,
+        1320
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 177,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "label",
+      "rect": [
+        842,
+        1319,
+        876,
+        1350
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 13,
+      "parent": 179,
+      "control_type": "TextControl",
+      "name": "首页",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        842,
+        1323,
+        876,
+        1345
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 175,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tabbar_item tabbar_item_1",
+      "rect": [
+        946,
+        1259,
+        1122,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 181,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "icon",
+      "rect": [
+        1010,
+        1272,
+        1058,
+        1320
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 181,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "label",
+      "rect": [
+        1000,
+        1319,
+        1068,
+        1350
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 13,
+      "parent": 183,
+      "control_type": "TextControl",
+      "name": "商品管理",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1000,
+        1323,
+        1068,
+        1345
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 175,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tabbar_item tabbar_item_2",
+      "rect": [
+        1121,
+        1259,
+        1297,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 185,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "icon",
+      "rect": [
+        1185,
+        1272,
+        1233,
+        1320
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 185,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "label",
+      "rect": [
+        1175,
+        1319,
+        1243,
+        1350
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 13,
+      "parent": 187,
+      "control_type": "TextControl",
+      "name": "订单管理",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1175,
+        1323,
+        1243,
+        1345
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 175,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tabbar_item tabbar_item_3",
+      "rect": [
+        1296,
+        1259,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 189,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "icon",
+      "rect": [
+        1360,
+        1272,
+        1408,
+        1320
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 189,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "label",
+      "rect": [
+        1350,
+        1319,
+        1418,
+        1350
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 13,
+      "parent": 191,
+      "control_type": "TextControl",
+      "name": "我的收益",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1350,
+        1323,
+        1418,
+        1345
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 10,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "coverview_root",
+      "class_name": "root",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 10,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "drag_wrapper",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 10,
+      "parent": 194,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "drag_contianer",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 195,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "tips",
+      "rect": [
+        884,
+        622,
+        1359,
+        769
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 12,
+      "parent": 196,
+      "control_type": "TextControl",
+      "name": "松开使用 蚂蚁花团供应商 打开",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        938,
+        677,
+        1305,
+        712
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 10,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "capsule",
+      "class_name": "darkstyle",
+      "rect": [
+        1260,
+        80,
+        1462,
+        135
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 10,
+      "parent": 198,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "capsule_icon left_icon",
+      "rect": [
+        1261,
+        80,
+        1330,
+        135
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 199,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1261,
+        70,
+        1330,
+        146
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 10,
+      "parent": 198,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "capsule_icon center_icon",
+      "rect": [
+        1329,
+        80,
+        1394,
+        135
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 201,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1329,
+        70,
+        1394,
+        146
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 10,
+      "parent": 198,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "capsule_icon right_icon",
+      "rect": [
+        1393,
+        81,
+        1461,
+        136
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 11,
+      "parent": 203,
+      "control_type": "ImageControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1393,
+        71,
+        1461,
+        147
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 8,
+      "parent": 8,
+      "control_type": "GroupControl",
+      "name": "",
+      "automation_id": "external_container_right",
+      "class_name": "",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 8,
+      "parent": 8,
+      "control_type": "DocumentControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "as_context",
+      "rect": [
+        774,
+        40,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 206,
+      "control_type": "DocumentControl",
+      "name": "Context",
+      "automation_id": "RootWebArea",
+      "class_name": "",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "toggle_state": null,
+      "value": "https://servicewechat.com/context.html",
+      "is_enabled": true
+    },
+    {
+      "depth": 8,
+      "parent": 8,
+      "control_type": "DocumentControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "as_context",
+      "rect": [
+        774,
+        40,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 9,
+      "parent": 208,
+      "control_type": "DocumentControl",
+      "name": "Context",
+      "automation_id": "RootWebArea",
+      "class_name": "",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "toggle_state": null,
+      "value": "https://servicewechat.com/context.html",
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 6,
+      "control_type": "DocumentControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 7,
+      "parent": 210,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 5,
+      "parent": 5,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        111,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 212,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "view_1001",
+      "class_name": "",
+      "rect": [
+        771,
+        111,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 212,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "view_1003",
+      "class_name": "",
+      "rect": [
+        771,
+        111,
+        1472,
+        1354
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 5,
+      "parent": 5,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        771,
+        37,
+        1472,
+        71
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 5,
+      "parent": 5,
+      "control_type": "PaneControl",
+      "name": "",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1188,
+        37,
+        1472,
+        112
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 216,
+      "control_type": "ButtonControl",
+      "name": "菜单",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1188,
+        37,
+        1271,
+        112
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 216,
+      "control_type": "ButtonControl",
+      "name": "最小化",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1266,
+        37,
+        1336,
+        112
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 216,
+      "control_type": "ButtonControl",
+      "name": "最大化",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1330,
+        37,
+        1400,
+        112
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 216,
+      "control_type": "ButtonControl",
+      "name": "恢复",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    },
+    {
+      "depth": 6,
+      "parent": 216,
+      "control_type": "ButtonControl",
+      "name": "关闭",
+      "automation_id": "",
+      "class_name": "",
+      "rect": [
+        1394,
+        37,
+        1473,
+        112
+      ],
+      "toggle_state": null,
+      "value": null,
+      "is_enabled": true
+    }
+  ]
+}
