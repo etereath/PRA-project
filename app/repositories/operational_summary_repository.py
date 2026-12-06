@@ -1142,6 +1142,7 @@ def _row_to_order_snapshot_item(row) -> OrderSnapshotItem:
             str(row["order_transaction_amount"])
         ),
         raw_observation_sha256=str(row["raw_observation_sha256"]),
+        purchase_sequence=row["purchase_sequence"],
     )
 
 

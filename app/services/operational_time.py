@@ -9,6 +9,7 @@ from app.enums import SellerPhase
 
 
 DEFAULT_OPERATIONAL_TIME_POLICY_VERSION = "CN_SINGLE_PLATFORM_2026_V1"
+F3_TIME_POLICY_VERSION = "CN_SINGLE_TRADE_DAY_F3"
 DEFAULT_OPERATIONAL_TIMEZONE = "Asia/Shanghai"
 DEFAULT_OPERATIONAL_TIME_POLICY_EFFECTIVE_FROM = datetime(
     2025,
@@ -156,9 +157,10 @@ class OperationalTimeService:
         if local_time >= policy.platform_cutoff_local_time:
             platform_trade_date += timedelta(days=1)
 
-        seller_operation_date = local_date
-        if local_time >= policy.seller_cutoff_local_time:
-            seller_operation_date += timedelta(days=1)
+        if policy.policy_version == F3_TIME_POLICY_VERSION:
+            seller_operation_date = platform_trade_date
+        else:
+            seller_operation_date = local_date + timedelta(days=int(local_time >= policy.seller_cutoff_local_time))
 
         if (
             policy.peak_start_local_time
@@ -212,6 +214,8 @@ class OperationalTimeService:
         policy_version: str = DEFAULT_OPERATIONAL_TIME_POLICY_VERSION,
     ) -> tuple[datetime, datetime]:
         policy = self._policy_by_version(policy_version)
+        if policy_version == F3_TIME_POLICY_VERSION:
+            return self.platform_trade_day_window(seller_operation_date, policy_version=policy_version)
         zone = ZoneInfo(policy.timezone_name)
         started_at = datetime.combine(
             seller_operation_date - timedelta(days=1),

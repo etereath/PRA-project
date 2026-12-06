@@ -38,6 +38,7 @@ CAPTURE_FIELDS = frozenset(
         "scroll_count",
         "scroll_progress_verified",
         "rows",
+        "zero_refund_rows",
         "unavailable_code",
         "failure_code",
         "failure_message",
@@ -51,6 +52,7 @@ ROW_FIELDS = frozenset(
         "order_qty",
         "order_transaction_amount",
         "observed_at",
+        "purchase_sequence",
     }
 )
 
@@ -72,6 +74,7 @@ class MayiHuatuanOrderPageRow:
     order_qty: str | int
     order_transaction_amount: str | int | Decimal
     observed_at: datetime
+    purchase_sequence: str | int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +93,7 @@ class MayiHuatuanOrderPageCapture:
     unavailable_code: str = ""
     failure_code: str = ""
     failure_message: str = ""
+    zero_refund_rows: tuple[MayiHuatuanOrderPageRow, ...] = ()
 
 
 class MayiHuatuanOrderPageReader(Protocol):
@@ -279,6 +283,7 @@ class MayiHuatuanOrderReadOnlyAdapter:
             )
 
         parsed: list[OrderObservationInput] = []
+        parsed_refunds: list[OrderObservationInput] = []
         parse_error = ""
         for row in capture.rows:
             try:
@@ -295,6 +300,18 @@ class MayiHuatuanOrderReadOnlyAdapter:
                 parse_error = str(exc)
                 break
             parsed.append(item)
+
+        if not parse_error:
+            for row in capture.zero_refund_rows:
+                try:
+                    parsed_refunds.append(_parse_row(
+                        row, operational_time=self.operational_time,
+                        requested_platform_trade_date=requested_platform_trade_date,
+                        scan_started_at=started, scan_completed_at=completed, zero_refund=True,
+                    ))
+                except OrderObservationError as exc:
+                    parse_error = str(exc)
+                    break
 
         if parse_error:
             return self._batch(
@@ -316,7 +333,7 @@ class MayiHuatuanOrderReadOnlyAdapter:
                 error_message=parse_error,
             )
 
-        if not parsed:
+        if not parsed and not parsed_refunds:
             if capture.trusted_empty_marker_visible:
                 return self._batch(
                     observation_batch_id=observation_batch_id,
@@ -373,6 +390,7 @@ class MayiHuatuanOrderReadOnlyAdapter:
             end_marker_verified=complete,
             end_marker_kind="NO_MORE" if complete else "",
             items=tuple(parsed),
+            zero_refund_items=tuple(parsed_refunds),
             error_code=(
                 ""
                 if complete
@@ -402,6 +420,7 @@ class MayiHuatuanOrderReadOnlyAdapter:
         items: tuple[OrderObservationInput, ...],
         error_code: str = "",
         error_message: str = "",
+        zero_refund_items: tuple[OrderObservationInput, ...] = (),
     ) -> OrderObservationBatchInput:
         return OrderObservationBatchInput(
             observation_batch_id=observation_batch_id,
@@ -423,6 +442,7 @@ class MayiHuatuanOrderReadOnlyAdapter:
             items=items,
             error_code=error_code,
             error_message=error_message,
+            zero_refund_items=zero_refund_items,
         )
 
 
@@ -442,12 +462,16 @@ def page_capture_from_json(
     raw_rows = payload.get("rows")
     if not isinstance(raw_rows, list):
         raise OrderObservationError("order-page rows must be an array")
-    if len(raw_rows) > MAX_ORDER_CAPTURE_ROWS:
+    raw_refunds = payload.get("zero_refund_rows", [])
+    if not isinstance(raw_refunds, list):
+        raise OrderObservationError("zero_refund_rows must be an array")
+    if len(raw_rows) + len(raw_refunds) > MAX_ORDER_CAPTURE_ROWS:
         raise OrderObservationError(
             "order-page rows exceed the contract limit"
         )
     rows: list[MayiHuatuanOrderPageRow] = []
-    for raw in raw_rows:
+    refunds: list[MayiHuatuanOrderPageRow] = []
+    for index, raw in enumerate(raw_rows + raw_refunds):
         if not isinstance(raw, Mapping):
             raise OrderObservationError("each order-page row must be an object")
         unexpected_row = set(raw).difference(ROW_FIELDS)
@@ -465,12 +489,13 @@ def page_capture_from_json(
             raise OrderObservationError(
                 "order-page product identity text exceeds the limit"
             )
-        rows.append(
+        (rows if index < len(raw_rows) else refunds).append(
             MayiHuatuanOrderPageRow(
                 order_created_at=str(raw.get("order_created_at") or ""),
                 platform_product_name=product_name,
                 grade=grade,
                 order_qty=raw.get("order_qty", ""),
+                purchase_sequence=raw.get("purchase_sequence"),
                 order_transaction_amount=raw.get(
                     "order_transaction_amount",
                     "",
@@ -518,6 +543,7 @@ def page_capture_from_json(
         unavailable_code=_error_code(payload.get("unavailable_code")),
         failure_code=_error_code(payload.get("failure_code")),
         failure_message=str(payload.get("failure_message") or "")[:512],
+        zero_refund_rows=tuple(refunds),
     )
 
 
@@ -528,6 +554,7 @@ def _parse_row(
     requested_platform_trade_date: date,
     scan_started_at: datetime,
     scan_completed_at: datetime,
+    zero_refund: bool = False,
 ) -> OrderObservationInput:
     product_name = str(row.platform_product_name or "").strip()
     grade = str(row.grade or "").strip()
@@ -548,8 +575,15 @@ def _parse_row(
         raise OrderObservationError(
             "order row observed_at is outside the scan interval"
         )
-    qty = _positive_int(row.order_qty)
+    if zero_refund:
+        if isinstance(row.order_qty, bool) or str(row.order_qty).strip() != "0":
+            raise OrderObservationError("zero refund requires exact zero quantity")
+        qty = 0
+    else:
+        qty = _positive_int(row.order_qty)
     amount = _non_negative_decimal(row.order_transaction_amount)
+    if zero_refund and amount != 0:
+        raise OrderObservationError("zero refund requires zero transaction amount")
     return OrderObservationInput(
         order_created_at=created_at,
         platform_product_name=product_name,
@@ -557,7 +591,21 @@ def _parse_row(
         order_qty=qty,
         order_transaction_amount=amount,
         observed_at=observed_at,
+        purchase_sequence=_parse_purchase_sequence(row.purchase_sequence),
     )
+
+
+def _parse_purchase_sequence(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        match = re.fullmatch(r"第\s*([0-9]+)\s*次购买", value.strip())
+        if match is None:
+            raise OrderObservationError("purchase_sequence must be visible 第 N 次购买 text or a positive integer")
+        value = int(match.group(1))
+    if type(value) is not int or not 0 < value < 2**63:
+        raise OrderObservationError("purchase_sequence must be a positive integer or missing")
+    return value
 
 
 def _parse_platform_local_datetime(value: object) -> datetime:
@@ -630,7 +678,7 @@ def _non_negative_decimal(value: object) -> Decimal:
         raise OrderObservationError(
             "order_transaction_amount must use an exact decimal"
         )
-    text = str(value or "").strip()
+    text = "" if value is None else str(value).strip()
     text = re.sub(r"^(?:成交金额|合计)[:：]?\s*", "", text)
     text = text.removeprefix("￥").strip()
     try:

@@ -156,12 +156,15 @@ class AutomationSchedulePlanner:
         *,
         now: datetime,
         executable_job_types: Iterable[str] | None = None,
+        allowed_job_ids: Iterable[str] | None = None,
     ) -> AutomationScheduleResult:
         current = _as_utc(now, "now")
         executable = frozenset(executable_job_types or ())
+        selected = None if allowed_job_ids is None else frozenset(allowed_job_ids)
         self.repository.reconcile_coverage_candidates(
             executable_job_types=executable,
             now=current,
+            allowed_job_ids=selected,
         )
         created_ids: list[str] = []
         missed_ids: list[str] = []
@@ -169,6 +172,8 @@ class AutomationSchedulePlanner:
         truncated_total = 0
 
         for job in self.repository.list_jobs(enabled_only=True):
+            if selected is not None and job.job_id not in selected:
+                continue
             if job.schedule_kind in {CHILD_ONLY, MANUAL_ONLY}:
                 continue
             last_scheduled_for = self.repository.latest_scheduled_for(
@@ -180,6 +185,10 @@ class AutomationSchedulePlanner:
                 now=current,
                 max_windows=self.max_windows_per_job,
             )
+            from app.services.operational_time import F3_TIME_POLICY_VERSION
+            policy = self.operational_time.policy_registry.select(current)
+            if policy.policy_version == F3_TIME_POLICY_VERSION:
+                windows = tuple(slot for slot in windows if slot >= policy.effective_from)
             truncated_total += truncated
             if not windows:
                 missed_ids.extend(
@@ -272,6 +281,8 @@ class AutomationSchedulePlanner:
         for run in self.repository.list_runs(
             statuses=(AutomationRunStatus.SCHEDULED,)
         ):
+            if selected is not None and run.job_id not in selected:
+                continue
             if run.job_type in {
                 ONLINE_PULSE,
                 FULL_MARKET_SCAN,
@@ -347,6 +358,8 @@ class AutomationService:
         lease_seconds: int = 60,
         max_runs_per_cycle: int = DEFAULT_MAX_RUNS_PER_CYCLE,
         max_windows_per_job: int = DEFAULT_MAX_WINDOWS_PER_JOB,
+        allowed_job_ids: Iterable[str] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         if lease_seconds < 1:
             raise ValueError("lease_seconds must be positive")
@@ -354,6 +367,8 @@ class AutomationService:
             raise ValueError("max_runs_per_cycle must be positive")
         self.repository = repository
         self.handlers = dict(handlers or {})
+        self.allowed_job_ids = None if allowed_job_ids is None else frozenset(allowed_job_ids)
+        self.should_stop = should_stop or (lambda: False)
         self._reload_operational_time = operational_time is None
         self.operational_time = (
             operational_time
@@ -372,6 +387,8 @@ class AutomationService:
         )
 
     def run_cycle(self) -> AutomationCycleResult:
+        if self.should_stop():
+            return AutomationCycleResult(AutomationScheduleResult(), blocked_reason="STOP_REQUEST")
         if self._reload_operational_time:
             self.operational_time = OperationalTimeService(
                 policies=self.repository.load_operational_time_policies()
@@ -380,6 +397,7 @@ class AutomationService:
         scheduled = self.planner.materialize(
             now=self.clock(),
             executable_job_types=self.handlers,
+            allowed_job_ids=self.allowed_job_ids,
         )
         allowed_job_types = set(self.handlers)
 
@@ -389,6 +407,9 @@ class AutomationService:
         errors: list[str] = []
         blocker = ""
         for _ in range(self.max_runs_per_cycle):
+            if self.should_stop():
+                blocker = "STOP_REQUEST"
+                break
             claim, observed_blocker = (
                 self.repository.claim_next_with_ui_gate(
                     owner_token=self.owner_token,
@@ -396,6 +417,7 @@ class AutomationService:
                     lease_seconds=self.lease_seconds,
                     allowed_job_types=allowed_job_types,
                     ui_job_types=UI_JOB_TYPES,
+                    allowed_job_ids=self.allowed_job_ids,
                 )
             )
             blocker = observed_blocker or blocker
@@ -411,7 +433,8 @@ class AutomationService:
                 lease_seconds=self.lease_seconds,
             )
             try:
-                outcome = handler(claim.run, context)
+                outcome = (AutomationRunOutcome(AutomationRunStatus.SKIPPED, error_code="AUTOMATION_STOP_REQUEST")
+                           if self.should_stop() else handler(claim.run, context))
                 if not isinstance(outcome, AutomationRunOutcome):
                     raise TypeError(
                         "Automation handler must return "

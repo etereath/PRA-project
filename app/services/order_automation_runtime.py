@@ -7,16 +7,11 @@ from pathlib import Path
 from app.adapters.mayi_huatuan_order import MayiHuatuanOrderReadOnlyAdapter
 from app.automation_models import AutomationRun
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
-from app.repositories.operational_summary_repository import (
-    OperationalSummaryRepository,
-)
 from app.services.automation import (
     AutomationHandler,
     FULL_MARKET_SCAN,
     ORDER_SCAN,
 )
-from app.services.authoritative_inventory import InventorySalesApplicationService
-from app.services.inventory_alert import InventoryAlertService
 from app.services.operational_time import OperationalTimeService
 from app.services.order_observation import OrderObservationImporter
 from app.services.order_scan_automation import (
@@ -28,7 +23,6 @@ from app.services.shadowbot_order_read import (
     ShadowBotFileQueueOrderTransport,
     ShadowBotOrderPageReader,
 )
-from app.services.trade_day_settlement import TradeDaySettlementService
 
 
 def build_order_read_only_handlers(
@@ -49,29 +43,11 @@ def build_order_read_only_handlers(
         timeout_seconds=timeout_seconds,
     )
     reader = ShadowBotOrderPageReader(transport)
-    settlement_service = TradeDaySettlementService(
-        OperationalSummaryRepository(runtime_repository)
-    )
-    inventory_sales_service = InventorySalesApplicationService(
-        runtime_repository,
-        alert_evaluator=InventoryAlertService(
-            runtime_repository
-        ).evaluate_transaction,
-    )
     master_data = RuntimeMasterDataProvider(
         runtime_repository,
         configured_account_id=configured_account_id,
         platform_mappings_workbook=Path(mapping_workbook),
     )
-
-    def refresh_settlement_and_inventory(**kwargs):
-        results = settlement_service.refresh_after_order_import(**kwargs)
-        inventory_sales_service.apply_current_sku_summaries(
-            platform_name=kwargs["platform_name"],
-            platform_trade_date=kwargs["platform_trade_date"],
-            actor="order-history-import",
-        )
-        return results
 
     order_handler = OrderScanHandler(
         adapter=MayiHuatuanOrderReadOnlyAdapter(
@@ -89,7 +65,6 @@ def build_order_read_only_handlers(
             if target_trade_date is not None
             else lambda run: run.platform_trade_date
         ),
-        post_import_refresh=refresh_settlement_and_inventory,
     )
     return {
         FULL_MARKET_SCAN: FullMarketScanOrderDispatchHandler(),

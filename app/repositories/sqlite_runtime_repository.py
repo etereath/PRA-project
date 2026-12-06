@@ -82,6 +82,7 @@ from app.runtime_schema import (
 from app.utils import serialize_decimal, utc_now
 from app.repositories.execution_continuation_repository import SCHEMA_V18_SQL
 from app.repositories.master_data_repository import SCHEMA_V19_SQL
+from app.repositories.daily_supply_repository import SCHEMA_V20_SQL
 
 TERMINAL_TASK_STATUSES = ("success", "skipped", "cancelled", "expired")
 
@@ -2881,6 +2882,8 @@ def _requires_runtime_schema_v14_migration(
         "purchase_sequence",
         "source_row_fingerprint",
     }
+    if connection.execute("SELECT 1 FROM runtime_schema_migrations WHERE schema_version=20").fetchone():
+        retired_order_item_columns.discard("purchase_sequence")
     if not required_order_item_columns.issubset(
         order_item_columns
     ) or retired_order_item_columns.intersection(order_item_columns):
@@ -3112,9 +3115,12 @@ def _migrate_order_observation_v14_contract(
             "cancelled_qty",
             "cancellation_derivation_method",
             "seller_received_amount",
-            "purchase_sequence",
             "source_row_fingerprint",
         }.intersection(item_columns)
+        and (
+            "purchase_sequence" not in item_columns
+            or connection.execute("SELECT 1 FROM runtime_schema_migrations WHERE schema_version=20").fetchone() is not None
+        )
     )
     if already_frozen:
         return
@@ -3416,6 +3422,7 @@ class SQLiteRuntimeRepository:
                     17: "authoritative real inventory balances, immutable ledger, sales baselines, and alert policies",
                     18: "durable v4 execution authorization continuation",
                     19: "account-aware Runtime Product and Platform Mapping authority",
+                    20: "append-only farm supply and carryover revisions",
                 }
                 for statement in SCHEMA_V6_SQL:
                     connection.execute(statement)
@@ -3523,6 +3530,16 @@ class SQLiteRuntimeRepository:
                     connection.execute(statement)
                 for statement in SCHEMA_V19_SQL:
                     connection.execute(statement)
+                for statement in SCHEMA_V20_SQL:
+                    connection.execute(statement)
+                if "purchase_sequence" not in {
+                    row[1] for row in connection.execute("PRAGMA table_info(order_observation_items)")
+                }:
+                    connection.execute(
+                        "ALTER TABLE order_observation_items ADD COLUMN purchase_sequence INTEGER "
+                        "CHECK(purchase_sequence IS NULL OR "
+                        "(typeof(purchase_sequence) = 'integer' AND purchase_sequence > 0))"
+                    )
                 now_text = _datetime_to_text(datetime.now())
                 connection.execute(
                     """

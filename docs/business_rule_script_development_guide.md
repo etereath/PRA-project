@@ -8,13 +8,13 @@
 
 - [project_current_status.md](project_current_status.md)
 - [business_rule_evaluation_framework.md](business_rule_evaluation_framework.md)
-- [sqlite_runtime_persistence_plan.md](sqlite_runtime_persistence_plan.md)
-- [business_decision_spec.md](business_decision_spec.md)
+- [business_contract.md](business_contract.md)
+- [sqlite_concurrency.md](sqlite_concurrency.md)
 - [runtime_environment_variables.md](runtime_environment_variables.md)
 
 如果涉及 Web 展示，还应阅读：
 
-- [web_frontend_refresh_plan.md](web_frontend_refresh_plan.md)
+- [agent_development_spec.md](agent_development_spec.md)
 - [web_localization_display_spec.md](web_localization_display_spec.md)
 
 ## 2. 必须使用 evaluator / proposal / runner 结构

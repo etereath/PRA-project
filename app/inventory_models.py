@@ -98,16 +98,6 @@ class InventoryBootstrapResult:
 
 
 @dataclass(frozen=True, slots=True)
-class InventorySalesBatchResult:
-    status: str
-    applied_sku_count: int
-    replayed_sku_count: int
-    skipped_sku_count: int
-    transaction_ids: tuple[str, ...]
-    reasons: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class InventoryAlertResult:
     status: str
     internal_sku: str

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -29,7 +30,6 @@ from app.services.sales_estimate import (
 )
 from app.services.authoritative_inventory import (
     InventoryApplicationService,
-    InventorySalesApplicationService,
     sqlite_logical_snapshot_sha256,
 )
 from app.services.operational_time import (
@@ -73,7 +73,7 @@ def _insert_order_snapshot(
 ) -> None:
     job_id = f"job-{batch_id}"
     run_id = f"run-{batch_id}"
-    content_sha256 = "sha256:" + hashlib_for(batch_id)
+    content_sha256 = "sha256:" + hashlib.sha256(batch_id.encode("utf-8")).hexdigest()
     now = completed_at.isoformat()
     requested_range = json.dumps(
         {
@@ -188,7 +188,7 @@ def _insert_order_snapshot(
                     amount,
                     now,
                     platform_trade_date.isoformat(),
-                    hashlib_for(f"raw-{batch_id}-{occurrence_no}"),
+                    hashlib.sha256(f"raw-{batch_id}-{occurrence_no}".encode("utf-8")).hexdigest(),
                 ),
             )
 
@@ -860,7 +860,7 @@ def _create_sku_provisional(
     )
 
 
-def test_trusted_empty_cutover_applies_later_complete_sales_from_zero(
+def test_import_and_provisional_summary_do_not_deduct_real_inventory(
     settlement,
 ) -> None:
     service, _, runtime = settlement
@@ -884,15 +884,7 @@ def test_trusted_empty_cutover_applies_later_complete_sales_from_zero(
         rows=(("fingerprint-a", 5, "60", "SKU-1", "VERIFIED"),),
     )
     _create_sku_provisional(service)
-    applied = InventorySalesApplicationService(
-        runtime,
-        clock=lambda: BASE,
-    ).apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-    assert applied.applied_sku_count == 1
-    assert inventory.get_balance("SKU-1").current_qty == 95
+    assert inventory.get_balance("SKU-1").current_qty == 100
 
 
 def test_trusted_empty_cutover_does_not_seed_conflicting_current_estimate(
@@ -910,303 +902,4 @@ def test_trusted_empty_cutover_does_not_seed_conflicting_current_estimate(
         rows=(("fingerprint-a", 3, "36", "SKU-1", "VERIFIED"),),
     )
     _create_sku_provisional(service)
-    result = InventorySalesApplicationService(
-        runtime,
-        clock=lambda: BASE,
-    ).apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-
-    assert result.applied_sku_count == 1
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 97
-
-
-def test_historical_order_backfill_after_cutover_updates_baseline_only(
-    settlement,
-) -> None:
-    service, _, runtime = settlement
-    _bootstrap_inventory(runtime)
-    historical_date = TRADE_DATE - timedelta(days=1)
-    _insert_order_snapshot(
-        runtime,
-        "inventory-historical-backfill",
-        completed_at=BASE + timedelta(hours=1),
-        rows=(("fingerprint-a", 4, "48", "SKU-1", "VERIFIED"),),
-        platform_trade_date=historical_date,
-    )
-    _create_sku_provisional(service, platform_trade_date=historical_date)
-
-    result = InventorySalesApplicationService(
-        runtime,
-        clock=lambda: BASE,
-    ).apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=historical_date,
-    )
-    inventory = InventoryRepository(runtime)
-    baseline = inventory.get_sales_baseline(
-        platform_name=PLATFORM,
-        platform_trade_date=historical_date,
-        internal_sku="SKU-1",
-    )
-
-    assert result.applied_sku_count == 1
-    assert inventory.get_balance("SKU-1").current_qty == 100
-    assert inventory.get_balance("SKU-1").version == 1
-    assert baseline is not None and baseline.selected_sold_qty == 4
-    assert inventory.list_transactions(internal_sku="SKU-1")[0].transaction_type == (
-        "SALES_BASELINE_SYNC"
-    )
-
-
-def test_inventory_applies_latest_complete_order_net_difference_and_cancel_restore(
-    settlement,
-) -> None:
-    service, _, runtime = settlement
-    _bootstrap_inventory(runtime)
-    inventory_sales = InventorySalesApplicationService(runtime, clock=lambda: BASE)
-    _insert_order_snapshot(
-        runtime,
-        "inventory-order-1",
-        completed_at=BASE + timedelta(hours=1),
-        rows=(("fingerprint-a", 3, "36", "SKU-1", "VERIFIED"),),
-    )
-    _create_sku_provisional(service)
-
-    first = inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-    assert first.applied_sku_count == 1
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 97
-
-    _insert_order_snapshot(
-        runtime,
-        "inventory-order-2",
-        completed_at=BASE + timedelta(hours=2),
-        rows=(("fingerprint-a", 1, "12", "SKU-1", "VERIFIED"),),
-    )
-    _create_sku_provisional(service)
-    second = inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-
-    assert second.applied_sku_count == 1
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 99
-    transactions = InventoryRepository(runtime).list_transactions(
-        internal_sku="SKU-1"
-    )
-    assert {item.transaction_type for item in transactions[:2]} == {
-        "SALES_RESTORE",
-        "SALES_DEDUCTION",
-    }
-
-
-def test_complete_order_replaces_applied_estimate_using_only_net_difference(
-    settlement,
-) -> None:
-    service, repository, runtime = settlement
-    _bootstrap_inventory(runtime)
-    inventory_sales = InventorySalesApplicationService(runtime, clock=lambda: BASE)
-    estimate_date = TRADE_DATE + timedelta(days=1)
-    _append_complete_estimate_day(
-        repository,
-        sold_qty=5,
-        platform_trade_date=estimate_date,
-    )
-    _create_sku_provisional(service, platform_trade_date=estimate_date)
-    inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=estimate_date,
-    )
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 95
-
-    _insert_order_snapshot(
-        runtime,
-        "inventory-order-replacement",
-        completed_at=BASE + timedelta(hours=4),
-        rows=(("fingerprint-a", 3, "36", "SKU-1", "VERIFIED"),),
-        platform_trade_date=estimate_date,
-    )
-    _create_sku_provisional(service, platform_trade_date=estimate_date)
-    result = inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=estimate_date,
-    )
-
-    assert result.applied_sku_count == 1
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 97
-
-
-def test_partial_or_open_order_summary_never_changes_inventory(
-    settlement,
-) -> None:
-    service, _, runtime = settlement
-    _bootstrap_inventory(runtime)
-    _insert_order_snapshot(
-        runtime,
-        "inventory-order-open",
-        completed_at=BASE + timedelta(hours=1),
-        rows=(("fingerprint-a", 3, "36", "SKU-1", "VERIFIED"),),
-        trade_day_status="OPEN",
-    )
-    _create_sku_provisional(service)
-
-    result = InventorySalesApplicationService(
-        runtime,
-        clock=lambda: BASE,
-    ).apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-
-    assert result.applied_sku_count == 0
-    assert result.skipped_sku_count == 1
     assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 100
-
-
-def test_estimate_decrease_never_restores_inventory_or_moves_baseline(
-    settlement,
-) -> None:
-    service, repository, runtime = settlement
-    _bootstrap_inventory(runtime)
-    inventory_sales = InventorySalesApplicationService(runtime, clock=lambda: BASE)
-    estimate_date = TRADE_DATE + timedelta(days=1)
-    _append_complete_estimate_day(
-        repository,
-        sold_qty=5,
-        platform_trade_date=estimate_date,
-    )
-    _create_sku_provisional(service, platform_trade_date=estimate_date)
-    inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=estimate_date,
-    )
-
-    _append_complete_estimate_day(
-        repository,
-        sold_qty=3,
-        platform_trade_date=estimate_date,
-        revision=1,
-    )
-    _create_sku_provisional(service, platform_trade_date=estimate_date)
-    result = inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=estimate_date,
-    )
-    baseline = InventoryRepository(runtime).get_sales_baseline(
-        platform_name=PLATFORM,
-        platform_trade_date=estimate_date,
-        internal_sku="SKU-1",
-    )
-
-    assert result.applied_sku_count == 0
-    assert result.skipped_sku_count == 1
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 95
-    assert baseline is not None and baseline.selected_sold_qty == 5
-
-
-@pytest.mark.parametrize(
-    "quality_level",
-    [
-        DataQualityLevel.SCAN_ESTIMATED_MEDIUM,
-        DataQualityLevel.SCAN_ESTIMATED_LOW,
-    ],
-)
-def test_medium_or_low_scan_evidence_never_changes_inventory(
-    settlement,
-    quality_level: DataQualityLevel,
-) -> None:
-    service, repository, runtime = settlement
-    _bootstrap_inventory(runtime)
-    _append_complete_estimate_day(
-        repository,
-        sold_qty=4,
-        quality_level=quality_level,
-    )
-    _create_sku_provisional(service)
-
-    result = InventorySalesApplicationService(
-        runtime,
-        clock=lambda: BASE,
-    ).apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-
-    assert result.applied_sku_count == 0
-    assert result.skipped_sku_count == 1
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 100
-
-
-def test_unavailable_or_other_trade_day_never_changes_inventory(
-    settlement,
-) -> None:
-    service, _, runtime = settlement
-    _bootstrap_inventory(runtime)
-    _create_sku_provisional(service)
-    inventory_sales = InventorySalesApplicationService(runtime, clock=lambda: BASE)
-
-    unavailable = inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-    )
-    other_day = inventory_sales.apply_current_sku_summaries(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE + timedelta(days=1),
-    )
-
-    assert unavailable.applied_sku_count == 0
-    assert unavailable.skipped_sku_count == 1
-    assert other_day.applied_sku_count == 0
-    assert InventoryRepository(runtime).get_balance("SKU-1").current_qty == 100
-
-
-def test_sales_inventory_database_failure_rolls_back_ledger_and_baseline(
-    settlement,
-) -> None:
-    service, _, runtime = settlement
-    _bootstrap_inventory(runtime)
-    _insert_order_snapshot(
-        runtime,
-        "inventory-order-rollback",
-        completed_at=BASE + timedelta(hours=1),
-        rows=(("fingerprint-a", 3, "36", "SKU-1", "VERIFIED"),),
-    )
-    _create_sku_provisional(service)
-    with closing(runtime.connect_write()) as connection, connection:
-        connection.execute(
-            """
-            CREATE TRIGGER fail_inventory_balance_update
-            BEFORE UPDATE ON inventory_balances
-            BEGIN
-                SELECT RAISE(ABORT, 'injected inventory failure');
-            END
-            """
-        )
-
-    with pytest.raises(Exception, match="injected inventory failure"):
-        InventorySalesApplicationService(
-            runtime,
-            clock=lambda: BASE,
-        ).apply_current_sku_summaries(
-            platform_name=PLATFORM,
-            platform_trade_date=TRADE_DATE,
-        )
-
-    inventory = InventoryRepository(runtime)
-    assert inventory.get_balance("SKU-1").current_qty == 100
-    assert inventory.get_sales_baseline(
-        platform_name=PLATFORM,
-        platform_trade_date=TRADE_DATE,
-        internal_sku="SKU-1",
-    ) is None
-    assert len(inventory.list_transactions(internal_sku="SKU-1")) == 1
-
-
-def hashlib_for(value: str) -> str:
-    import hashlib
-
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()

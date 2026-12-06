@@ -1,5 +1,8 @@
 # ShadowBot 常驻文件队列运行手册
 
+> [!WARNING]
+> **P1 过渡期保留说明**：P1 阶段目标是将全部平台写与对账操作由影刀彻底迁移至原生 Windows UIA 执行器。本文中的文件队列协议、租约、回执导入与新版员工登录定位逻辑供现役收尾及 UIA 执行器对等迁移复用；禁止继续在影刀设计器中新增业务能力。
+
 Task 13.7-1 从 Schema v18 起在同一 Queue Service 中托管人工改价持久授权。部署前核对[版本、迁移、配置一致性与恢复出口](reports/task13_7_1_human_update_price_20260907.md)；服务启动会继续推进仍有效的已接受授权。该实现已随 PR #47 合入 main，但尚未代表生产已部署或真实平台纵向验收通过。
 
 ## 1. 运行边界
@@ -40,7 +43,7 @@ $env:SHADOWBOT_WORKER_MAX_TASKS = "50"
 
 provider 使用 Python 标准库 `ctypes` 调用 `CredReadW`/`CredFree`，不依赖影刀运行时是否安装 pywin32，也不会枚举 Credential Manager。读取失败只返回稳定的非敏感错误码：`CREDENTIAL_TARGET_MISSING`、`CREDENTIAL_MANAGER_UNAVAILABLE`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_ACCESS_DENIED`、`CREDENTIAL_FORMAT_INVALID` 或 `CREDENTIAL_READ_FAILED`；错误文本不包含 target、账号、密码或 `CredentialBlob`。
 
-影刀 `shadowbot_worker_config.json` 必须在人工捕获后配置以下三个元素名称：
+旧版登录页使用 `shadowbot_worker_config.json` 中的人工捕获元素。新版登录页使用当前窗口的控件角色和标签定位，无需重新捕获下面的旧版元素。
 
 ```json
 {
@@ -62,7 +65,9 @@ provider 使用 Python 标准库 `ctypes` 调用 `CredReadW`/`CredFree`，不依
 3. 投递一个脱敏的登录测试请求，确认结果为成功或 `LOGIN_CREDENTIALS_UNAVAILABLE`/`LOGIN_CREDENTIALS_REJECTED` 等稳定登录错误；凭据 provider 失败时，Worker 结果最多保留 allowlist 中的 `provider_error_code`（例如 `CREDENTIAL_NOT_FOUND`），未知异常仍使用安全兜底码。检查请求 JSON、结果、phase、日志和证据目录均不含账号、密码、`CredentialBlob` 或明文 target。
 4. 测试结束后在 Credential Manager 图形界面删除受控测试凭据，并删除部署机上的未跟踪 `shadowbot_worker_config.json` 副本（若不再使用）。
 
-蚂蚁花团供应商的员工账号需要先点击“员工”模式按钮，再填写账号密码；该点击仅记录无敏感状态，失败时返回 `LOGIN_AUTOFILL_FAILED`，不会尝试其他登录模式。Worker 每个 attempt 最多提交一次账号密码登录。账号和密码仅使用元素原生输入方法，禁止走剪贴板输入，避免进入 Windows 剪贴板历史。识别到手机验证码后写 `LOGIN_VERIFICATION_REQUIRED` phase；PRA 队列服务创建唯一人工介入 review 和通知。该通知使用运营标题“需要验证码，请立即处理”，仅展示平台、截止时间和操作提示，不复用通用业务复核的业务日期、处理对象和原因字段。操作员只在由 Worker 打开或此前已存在的小程序中完成验证码，不向 PRA、影刀请求或飞书回复验证码。首页“商品管理”入口重新出现后，Worker 继续同一 attempt；结果导入时以 `verification_completed=true` 为权威证据，在同一事务内完成 Review 并创建唯一“验证码处理完毕”反馈通知。等待超时或 Worker 停止时分别创建“验证码处理超时”或“验证码等待已取消”反馈；人工声明不能替代执行端回读。等待超时返回 `FAILED/LOGIN_VERIFICATION_TIMEOUT/NOT_STARTED`；账号密码错误返回 `LOGIN_CREDENTIALS_REJECTED`，均不自动重试。
+新版蚂蚁花团供应商登录页默认选中「供应商主账号」。Worker 切到「员工账号」并确认「当前登录：员工账号」后，定位登录手机号、密码和「登录供应商端」按钮。身份或控件无法确认时在提交前返回 `LOGIN_AUTOFILL_FAILED`。旧版登录页通过已捕获的「员工」按钮进入员工模式。Worker 每个 attempt 最多提交一次账号密码登录。账号和密码仅使用元素原生输入方法，避免凭据进入 Windows 剪贴板历史。
+
+识别到手机验证码后写 `LOGIN_VERIFICATION_REQUIRED` phase；PRA 队列服务创建唯一人工介入 review 和通知。该通知使用运营标题“需要验证码，请立即处理”，仅展示平台、截止时间和操作提示，不复用通用业务复核的业务日期、处理对象和原因字段。操作员只在由 Worker 打开或此前已存在的小程序中完成验证码，不向 PRA、影刀请求或飞书回复验证码。首页“商品管理”入口重新出现后，Worker 继续同一 attempt；结果导入时以 `verification_completed=true` 为权威证据，在同一事务内完成 Review 并创建唯一“验证码处理完毕”反馈通知。等待超时或 Worker 停止时分别创建“验证码处理超时”或“验证码等待已取消”反馈；人工声明不能替代执行端回读。等待超时返回 `FAILED/LOGIN_VERIFICATION_TIMEOUT/NOT_STARTED`；账号密码错误返回 `LOGIN_CREDENTIALS_REJECTED`，均不自动重试。
 
 默认验证码人工接管窗口为 10 分钟（`600` 秒）。验证码等待到期时，Worker 会额外执行一次无副作用的首页入口检查，避免操作员恰好在最后一轮轮询后完成验证而被误判超时。该检查不延长等待时限，也不重新提交账号密码。
 

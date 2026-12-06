@@ -139,8 +139,8 @@ def test_v19_additive_schema_preserves_v18_history_and_starts_pre_cutover(tmp_pa
         )
     runtime.init_schema()
 
-    assert LATEST_RUNTIME_SCHEMA_VERSION == 19
-    assert runtime.schema_versions() == list(range(1, 20))
+    assert 19 in runtime.schema_versions()
+    assert runtime.schema_versions() == list(range(1, LATEST_RUNTIME_SCHEMA_VERSION + 1))
     assert runtime.check_schema_health().ok
     with runtime.connect_read() as connection:
         assert connection.execute(

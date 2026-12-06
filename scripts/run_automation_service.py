@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -103,6 +104,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_HEARTBEAT_PATH,
     )
     parser.add_argument("--poll-seconds", type=float, default=5.0)
+    parser.add_argument("--windows-uia-read-only", action="store_true",
+                        help="Use the Owner-approved standalone Windows UIA reader in the F1/F2 host.")
+    parser.add_argument("--uia-credential-config", type=Path,
+                        help="Private existing employee credential configuration; never log its contents.")
+    parser.add_argument("--stop-file", type=Path,
+                        help="Stop the read-only host at a completed cycle boundary when this file exists.")
+    parser.add_argument("--stop-at", type=_parse_stop_at,
+                        help="Absolute timezone-aware deadline for the standalone read-only host.")
+    parser.add_argument("--sky-stdio-read-only", action="store_true",
+                        help="Connect the existing host to a node_repl-owned public Sky port.")
+    parser.add_argument("--enable-uia-listing-read-only", action="store_true",
+                        help="Register UIA Light Scan and hourly complete listing scans in the F1/F2 host.")
+    parser.add_argument("--miniprogram-uri-file", type=Path,
+                        help="Optional local UTF-8 business URI file; never log its contents.")
     parser.add_argument("--lease-seconds", type=int, default=60)
     parser.add_argument("--max-runs-per-cycle", type=int, default=8)
     parser.add_argument("--max-windows-per-job", type=int, default=16)
@@ -246,13 +261,56 @@ def automation_service_lock_path(runtime_db: Path) -> Path:
     return resolved.parent / f".automation-service-{digest}.lock"
 
 
-def main() -> int:
+def _parse_stop_at(value):
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if result.utcoffset() is None:
+            raise ValueError("timezone required")
+        return result.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("--stop-at requires an ISO timestamp with timezone") from exc
+
+
+def main(*, current_sales_reader=None, clock=None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, OSError):
         pass
     args = build_parser().parse_args()
+    from app.services.current_sales_recovery import current_sales_cadence_from_environment, runtime_sales_cadence
+
+    cadence = runtime_sales_cadence(SQLiteRuntimeRepository(args.runtime_db), current_sales_cadence_from_environment())
+    if args.enable_uia_listing_read_only and cadence is None:
+        raise ValueError("UIA list scans require the F1/F2 cadence composition")
+    if args.sky_stdio_read_only:
+        if current_sales_reader is not None or not args.windows_uia_read_only:
+            raise ValueError("Sky stdio requires the fixed Windows UIA composition")
+        from app.adapters.mayi_huatuan_sky_stdio import SkyStdioPort
+        from app.adapters.mayi_huatuan_windows_uia import build_windows_order_reader
+        current_sales_reader = build_windows_order_reader(sky_port=SkyStdioPort())
+    if args.miniprogram_uri_file is not None and not args.windows_uia_read_only:
+        raise ValueError("--miniprogram-uri-file requires --windows-uia-read-only")
+    if args.uia_credential_config is not None and (not args.windows_uia_read_only or args.sky_stdio_read_only):
+        raise ValueError("--uia-credential-config requires the standalone Windows UIA composition")
+    if args.stop_at is not None and (not args.windows_uia_read_only or args.sky_stdio_read_only or cadence is None):
+        raise ValueError("--stop-at requires the standalone F1/F2 read-only composition")
+    if args.windows_uia_read_only and not args.sky_stdio_read_only:
+        if cadence is None or current_sales_reader is not None or args.platform_name != "蚂蚁花团供应商" or any((
+            args.enable_order_read_only, args.enable_listing_read_only,
+            args.enable_incident_monitoring, args.enable_worker_recovery, args.enable_release_backup,
+        )):
+            raise ValueError("Windows UIA requires the isolated F1/F2 read-only composition")
+        from app.adapters.mayi_huatuan_windows_uia import build_windows_order_reader
+        current_sales_reader = build_windows_order_reader(uri_file=args.miniprogram_uri_file, native=True,
+                                                          credential_config=args.uia_credential_config,
+                                                          max_seconds=min(300, args.order_timeout_seconds),
+                                                          absolute_deadline=args.stop_at)
+    closing_opt_in = os.environ.get("PRA_ENABLE_DAILY_CLOSING", "").strip()
+    if closing_opt_in not in {"", "0", "1"}:
+        raise ValueError("PRA_ENABLE_DAILY_CLOSING must be 0 or 1")
+    if closing_opt_in == "1" and cadence is None:
+        raise ValueError("Daily Closing requires the isolated current-sales cadence composition")
     if args.poll_seconds < 0.2:
         raise ValueError("--poll-seconds 必须不小于 0.2。")
     if args.lease_seconds < 1:
@@ -269,6 +327,9 @@ def main() -> int:
         raise ValueError(
             "--enable-release-backup 要求同时提供 --release-wheel 和 --backup-dir。"
         )
+
+    if cadence is not None:
+        return _run_current_sales_host(args, cadence=cadence, reader=current_sales_reader, clock=clock)
 
     heartbeat = AutomationHeartbeatStore(args.heartbeat)
     lock_path = automation_service_lock_path(args.runtime_db)
@@ -294,6 +355,11 @@ def main() -> int:
                     f"v{LATEST_RUNTIME_SCHEMA_VERSION}。"
                 )
             repository = AutomationRepository(runtime_repository)
+            from app.services.current_sales_recovery import RECOVERY_JOB_ID, ORDER_JOB_ID
+            from app.services.daily_closing import CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID
+            if any(job.job_id in {RECOVERY_JOB_ID, ORDER_JOB_ID, CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID}
+                   for job in repository.list_jobs()):
+                raise RuntimeError("Isolated current-sales/Closing Runtime cannot load legacy settlement handlers")
             ensure_default_automation_jobs(
                 repository,
                 platform_name=args.platform_name,
@@ -519,6 +585,140 @@ def main() -> int:
             json.dumps(failure_payload, ensure_ascii=False, sort_keys=True),
             flush=True,
         )
+        return 2
+
+
+def _run_current_sales_host(args, *, cadence, reader, clock=None) -> int:
+    """Isolated F1 composition under the existing Automation process lock.
+
+    A qualified reader is supplied by the trusted local composition or the fixed
+    Windows UIA opt-in, never by an HTTP payload or an arbitrary module path.
+    Missing readers and incompatible compositions fail before opening Runtime.
+    """
+    from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
+    from app.adapters.mayi_huatuan_uia import uia_utc_now
+    from app.services.current_sales_recovery import (
+        CurrentSalesRecoveryService, current_sales_recovery_jobs,
+    )
+    from app.services.runtime_master_data import RuntimeMasterDataProvider
+
+    if reader is None or not callable(getattr(reader, "read_orders_read_only", None)):
+        raise ValueError("F1 requires a qualified read-only reader from the local composition")
+    if args.enable_uia_listing_read_only and (not callable(getattr(reader, "read_light_scan_read_only", None))
+                                             or not callable(getattr(reader, "read_listing_status_read_only", None))):
+        raise ValueError("UIA listing composition requires the shared list Readers")
+    if args.platform_name != MAYI_HUATUAN_PLATFORM or any((
+        args.enable_order_read_only, args.enable_listing_read_only,
+        args.enable_incident_monitoring, args.enable_worker_recovery, args.enable_release_backup,
+    )):
+        raise ValueError("F1 current sales cannot mix legacy Automation handlers")
+    clock = clock or uia_utc_now
+    instance = f"current-sales-{uuid4().hex}"
+    heartbeat = AutomationHeartbeatStore(args.heartbeat)
+    acquired = False
+    try:
+        with ProcessFileLock(automation_service_lock_path(args.runtime_db)):
+            acquired = True
+            runtime = SQLiteRuntimeRepository(
+                args.runtime_db,
+                connection_config=SQLiteConnectionConfig.from_environment(purpose="background"),
+            )
+            runtime.init_schema()
+            schema = runtime.check_schema_health()
+            if not schema.ok or schema.actual_version != LATEST_RUNTIME_SCHEMA_VERSION:
+                raise RuntimeError("F1 requires a healthy current Runtime schema")
+            repository = AutomationRepository(runtime)
+            from app.services.daily_closing import closing_jobs
+            from app.services.uia_listing_runtime import uia_listing_jobs
+            existing = {job.job_id: job for job in repository.list_jobs()}
+            expected_ids = {job.job_id for job in (*current_sales_recovery_jobs(enabled=True), *closing_jobs(), *uia_listing_jobs())}
+            from app.services.daily_closing import REVIEW_MAINTENANCE_JOB, first_inventory_closing_date
+            with closing(runtime.connect_read()) as connection:
+                if first_inventory_closing_date(connection):
+                    expected_ids.add(REVIEW_MAINTENANCE_JOB)
+            if any(job.enabled and job.job_id not in expected_ids for job in existing.values()):
+                raise ValueError("Active legacy jobs must be retired before F1/F2 composition")
+            for job in current_sales_recovery_jobs(enabled=True):
+                if job.job_id not in existing:
+                    repository.upsert_job(job, now=clock())
+                else:
+                    repository.validate_job_static_identity(job)
+            service = CurrentSalesRecoveryService(runtime, expected_cadence=cadence)
+            from app.services.daily_closing import DailyClosingService
+            if os.environ.get("PRA_ENABLE_DAILY_CLOSING", "").strip() == "1":
+                DailyClosingService(runtime).install_jobs(now=clock())
+            from app.services.uia_listing_runtime import UiaListingHandlers, uia_listing_jobs
+            if args.enable_uia_listing_read_only:
+                actual = {job.job_id: job for job in repository.list_jobs()}
+                for job in uia_listing_jobs():
+                    if job.job_id not in actual:
+                        repository.upsert_job(job, now=clock())
+                    else:
+                        repository.validate_job_static_identity(job)
+            service.configured_job()
+            closing_configured = DailyClosingService(runtime).configured()
+            def stop_reason():
+                deadline = getattr(args, "stop_at", None)
+                if deadline is not None and clock() >= deadline:
+                    return "STOP_DEADLINE"
+                if args.stop_file is not None and args.stop_file.is_file():
+                    return "STOP_REQUEST"
+                return getattr(reader, "stop_reason", "")
+
+            master_data = RuntimeMasterDataProvider(
+                runtime, configured_account_id=args.account_id,
+                products_workbook=args.products, platform_mappings_workbook=args.platform_mappings,
+            )
+            uia_listing = (UiaListingHandlers(runtime, reader, master_data, args.listing_locator)
+                           if args.enable_uia_listing_read_only else None)
+            while True:
+                reason = stop_reason()
+                if reason:
+                    heartbeat.write({"schema_version": "automation-heartbeat-1.0", "status": "STOPPED",
+                                     "mode": "CURRENT_SALES_READ_ONLY", "service_instance_id": instance,
+                                     "reason": reason, "stopped_at": clock().isoformat()})
+                    return 0 if reason in {"STOP_DEADLINE", "STOP_REQUEST"} else 2
+                cycle = service.run_cycle(
+                    reader=reader, mappings_provider=lambda: master_data.snapshot().mappings,
+                    clock=clock, owner_token=instance,
+                    regular_observation=True,
+                    uia_listing=uia_listing,
+                    notification_channel=os.environ.get("DEFAULT_NOTIFICATION_CHANNEL", "feishu"),
+                    should_stop=lambda: bool(stop_reason()),
+                )
+                payload = {
+                    "schema_version": "automation-heartbeat-1.0", "status": "RUNNING",
+                    "mode": "CURRENT_SALES_AND_CLOSING_READ_ONLY" if closing_configured else "CURRENT_SALES_READ_ONLY", "service_instance_id": instance,
+                    "last_cycle_at": clock().isoformat(), "expected_cadence_seconds": cadence.total_seconds(),
+                    "platform_write_handlers_registered": False,
+                    "registered_job_types": (["FULL_MARKET_SCAN", "ORDER_SCAN", "ONLINE_PULSE", "LISTING_STATUS_SCAN"]
+                                              if uia_listing else ["FULL_MARKET_SCAN", "ORDER_SCAN"]),
+                    "completed_run_count": len(cycle.completed_run_ids),
+                    "blocked_reason": cycle.blocked_reason, "errors": list(cycle.errors),
+                }
+                heartbeat.write(payload)
+                print(json.dumps(payload, ensure_ascii=False, sort_keys=True), flush=True)
+                if args.once:
+                    heartbeat.write({**payload, "status": "STOPPED", "reason": "ONCE_COMPLETED"})
+                    return 0
+                reason = stop_reason()
+                if reason:
+                    heartbeat.write({**payload, "status": "STOPPED", "reason": reason})
+                    return 0 if reason in {"STOP_DEADLINE", "STOP_REQUEST"} else 2
+                time.sleep(args.poll_seconds)
+    except KeyboardInterrupt:
+        if acquired:
+            heartbeat.write({"status": "STOPPED", "mode": "CURRENT_SALES_READ_ONLY",
+                             "reason": "KEYBOARD_INTERRUPT", "stopped_at": clock().isoformat()})
+        return 0
+    except Exception as exc:
+        # Do not replace the running owner's heartbeat if lock acquisition failed.
+        failure = {"status": "FAILED", "mode": "CURRENT_SALES_READ_ONLY",
+                   "service_instance_id": instance, "stopped_at": clock().isoformat(),
+                   "error_code": "CURRENT_SALES_HOST_FAILED", "error_type": type(exc).__name__}
+        if acquired:
+            heartbeat.write(failure)
+        print(json.dumps(failure, ensure_ascii=False, sort_keys=True), flush=True)
         return 2
 
 

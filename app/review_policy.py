@@ -84,7 +84,7 @@ def allowed_review_statuses(
     review_task: ReviewTask,
     source_task: Task | None = None,
 ) -> tuple[ReviewTaskStatus, ...]:
-    if review_task.review_type == PRICE_EXECUTION_REVIEW_TYPE:
+    if review_task.review_type in {PRICE_EXECUTION_REVIEW_TYPE, "daily_sales_closing"}:
         return ()
     if is_execution_failure_review(review_task, source_task):
         return EXECUTION_FAILURE_REVIEW_STATUSES

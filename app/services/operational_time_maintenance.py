@@ -89,6 +89,9 @@ class OperationalTimeMaintenanceService:
         now = self._now()
         policies = self.automation.load_operational_time_policies()
         effective_policy = OperationalTimePolicyRegistry(policies).select(now)
+        from app.services.operational_time import F3_TIME_POLICY_VERSION
+        if effective_policy.policy_version == F3_TIME_POLICY_VERSION:
+            raise OperationalTimeMaintenanceError("当前按单一销售日运行，旧结算和计划时点不能重新启用")
         open_policies = tuple(
             policy for policy in policies if policy.effective_to is None
         )

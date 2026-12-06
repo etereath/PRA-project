@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.adapters.jincheng_order import JinchengOrderReadOnlyAdapter
 from app.adapters.mayi_huatuan_order import (
     MAYI_HUATUAN_PLATFORM,
     MayiHuatuanOrderReadOnlyAdapter,
@@ -26,6 +27,8 @@ from app.services.automation import (
 )
 from app.services.operational_time import OperationalTimeService
 from app.services.order_observation import (
+    JINCHENG_ORDER_PLATFORM,
+    JINCHENG_RECONCILED,
     OrderObservationBatchInput,
     OrderObservationError,
     OrderObservationImporter,
@@ -102,6 +105,7 @@ def _job(
     *,
     schedule_kind: str,
     enabled: bool,
+    platform: str = MAYI_HUATUAN_PLATFORM,
 ) -> AutomationJob:
     return AutomationJob(
         job_id=job_id,
@@ -114,7 +118,7 @@ def _job(
         ),
         priority=50,
         config={
-            "platform_name": MAYI_HUATUAN_PLATFORM,
+            "platform_name": platform,
             "catchup_policy": "LATEST_ONLY",
         },
     )
@@ -124,6 +128,7 @@ def _runtime_with_order_claim(
     tmp_path,
     *,
     target_trade_date: date = date(2026, 7, 31),
+    platform: str = MAYI_HUATUAN_PLATFORM,
 ):
     runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
     runtime.init_schema()
@@ -134,6 +139,7 @@ def _runtime_with_order_claim(
             FULL_MARKET_SCAN,
             schedule_kind=INTERVAL_MINUTES,
             enabled=True,
+            platform=platform,
         ),
         now=SCHEDULED_FOR,
     )
@@ -143,6 +149,7 @@ def _runtime_with_order_claim(
             ORDER_SCAN,
             schedule_kind=CHILD_ONLY,
             enabled=False,
+            platform=platform,
         ),
         now=SCHEDULED_FOR,
     )
@@ -214,6 +221,87 @@ def _importer(runtime: SQLiteRuntimeRepository) -> OrderObservationImporter:
         operational_time=OperationalTimeService(),
         clock=lambda: NOW,
     )
+
+
+def _jincheng_capture(target):
+    item = {
+        "product": "合成玫瑰甲",
+        "grade": "A级",
+        "order_created_at": "2026-07-29T21:00:00+08:00",
+        "quantity": 2,
+        "displayed_transaction_amount": "6.00",
+        "zero_refund": False,
+    }
+    return {
+        "mode": "closing",
+        "status": "SUCCESS",
+        "workbench_start": True,
+        "workbench_end": True,
+        "scan_started_at": "2026-07-31T09:01:00+00:00",
+        "scan_completed_at": "2026-07-31T09:02:00+00:00",
+        "sections": {"orders": {
+            "status": "SUCCESS",
+            "delivery_date": target.isoformat(),
+            "source_evidence": JINCHENG_RECONCILED,
+            "group_list_endpoint": "NATIVE_SCROLL_END_RECONCILED",
+            "reconciliation": {"active_delivery_date": "2026-07-31", "statistics_quantity": 4},
+            "groups": [{
+                "product": item["product"],
+                "grade": item["grade"],
+                "reconciled_summary": {"quantity": 4, "card_count": 2, "transaction_amount": "12.00"},
+                "rows": [item, item.copy()],
+            }],
+        }},
+    }
+
+
+def test_jincheng_reconciliation_uses_bound_history_and_replays_without_duplication(tmp_path):
+    target = date(2026, 7, 30)
+    runtime, repository, claim = _runtime_with_order_claim(
+        tmp_path, target_trade_date=target, platform=JINCHENG_ORDER_PLATFORM
+    )
+    adapter = JinchengOrderReadOnlyAdapter(_jincheng_capture, operational_time=OperationalTimeService())
+    batch = adapter.scan(
+        observation_batch_id="JINCHENG-BATCH", automation_run_id=claim.run.run_id,
+        platform_name=JINCHENG_ORDER_PLATFORM, requested_platform_trade_date=target,
+    )
+    mapping = _mapping_row("SYN-JINCHENG", "合成玫瑰甲", "A级", status="VERIFIED", sku="SYN-A")
+    mappings = compile_product_mapping_rows(
+        [dict(mapping, platform_name=JINCHENG_ORDER_PLATFORM)],
+        source_workbook_sha256="b" * 64,
+    )
+    importer = _importer(runtime)
+    result = importer.import_batch(batch, mappings=mappings, claim=claim)
+    assert result.batch_status == "ACCEPTED"
+    assert result.item_count == 2 and list(result.occurrence_counts.values()) == [2]
+    assert repository.finish_run(claim, _success_outcome(), now=NOW + timedelta(seconds=1))
+    replay = importer.import_batch(batch, mappings=mappings, claim=claim)
+    assert replay.replayed and replay.content_sha256 == result.content_sha256
+    with closing(runtime.connect_read()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM order_observation_items").fetchone()[0] == 2
+        stored = conn.execute("SELECT requested_range_json FROM order_observation_batches").fetchone()
+        assert json.loads(stored[0])["jincheng_reconciliation"]["statistics_quantity"] == 4
+
+
+@pytest.mark.parametrize("changed_field", ["statistics_quantity", "active_delivery_date", "card_count", "transaction_amount", "item_trade_date"])
+def test_jincheng_rejects_unreconciled_or_unclosed_capture(changed_field):
+    target = date(2026, 7, 30)
+    capture = _jincheng_capture(target)
+    orders = capture["sections"]["orders"]
+    if changed_field == "statistics_quantity":
+        orders["reconciliation"]["statistics_quantity"] = 5
+    elif changed_field == "active_delivery_date":
+        orders["reconciliation"]["active_delivery_date"] = target.isoformat()
+    elif changed_field == "item_trade_date":
+        orders["groups"][0]["rows"][0]["order_created_at"] = "2026-07-30T21:00:00+08:00"
+    else:
+        orders["groups"][0]["reconciled_summary"][changed_field] = 1
+    reader = JinchengOrderReadOnlyAdapter(lambda _: capture, operational_time=OperationalTimeService())
+    with pytest.raises(OrderObservationError, match="[Jj]incheng"):
+        reader.scan(
+            observation_batch_id="JINCHENG-BATCH", automation_run_id="ORDER-RUN",
+            platform_name=JINCHENG_ORDER_PLATFORM, requested_platform_trade_date=target,
+        )
 
 
 def test_import_preserves_duplicate_identity_multiset_and_mapping_states(

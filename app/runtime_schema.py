@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-LATEST_RUNTIME_SCHEMA_VERSION = 19
+LATEST_RUNTIME_SCHEMA_VERSION = 20
 RUNTIME_SCHEMA_VERSIONS = tuple(range(1, LATEST_RUNTIME_SCHEMA_VERSION + 1))
 
 REQUIRED_RUNTIME_TABLES = frozenset(
@@ -72,6 +72,7 @@ REQUIRED_RUNTIME_TABLES = frozenset(
         "product_catalog",
         "platform_product_mappings",
         "master_data_authority_events",
+        "daily_supply_revisions",
     }
 )
 
@@ -93,6 +94,18 @@ V18_REQUIRED_COLUMNS = {
         "batch_id", "principal_subject", "idempotency_hash", "envelope_sha256",
         "envelope_json", "accepted_at", "closed_at", "outcome", "message",
     ),
+}
+
+V20_REQUIRED_COLUMNS = {
+    "daily_supply_revisions": (
+        "sequence", "revision_id", "fact_date", "variety", "grade", "unit", "stage",
+        "quantity", "supersedes_revision_id", "created_at", "created_by", "reason",
+        "idempotency_key_sha256", "request_sha256",
+    ),
+}
+V20_INDEX_SPECS = {
+    "ux_daily_supply_idempotency": ("created_by", "idempotency_key_sha256"),
+    "ix_daily_supply_scope": ("fact_date", "variety", "grade", "unit", "stage", "sequence"),
 }
 
 V19_REQUIRED_COLUMNS = {
@@ -584,6 +597,7 @@ V14_REQUIRED_COLUMNS: Mapping[str, tuple[str, ...]] = {
         "seller_operation_date",
         "seller_phase",
         "raw_observation_sha256",
+        "purchase_sequence",
     ),
     "sales_estimate_segments": (
         "estimate_segment_id",
@@ -1176,6 +1190,7 @@ def inspect_runtime_schema(connection: sqlite3.Connection) -> RuntimeSchemaHealt
             **V17_REQUIRED_COLUMNS,
             **V18_REQUIRED_COLUMNS,
             **V19_REQUIRED_COLUMNS,
+            **V20_REQUIRED_COLUMNS,
         }.items():
             if table not in tables:
                 continue
@@ -1248,6 +1263,7 @@ def inspect_runtime_schema(connection: sqlite3.Connection) -> RuntimeSchemaHealt
             )
             missing_index_names.update(_check_v18_constraints(connection, constraint_errors))
             missing_index_names.update(_check_v19_constraints(connection, constraint_errors))
+            missing_index_names.update(_check_v20_constraints(connection, constraint_errors))
         missing_indexes = tuple(sorted(missing_index_names))
 
         ok = not (
@@ -1284,6 +1300,7 @@ def inspect_runtime_schema(connection: sqlite3.Connection) -> RuntimeSchemaHealt
                     | frozenset(V14_INDEX_SPECS)
                     | frozenset(V15_INDEX_SPECS)
                     | frozenset(V19_INDEX_SPECS)
+                    | frozenset(V20_INDEX_SPECS)
                 )
             ),
             constraint_errors=(),
@@ -1625,7 +1642,6 @@ def _check_v14_constraints(
         "cancelled_qty",
         "cancellation_derivation_method",
         "seller_received_amount",
-        "purchase_sequence",
         "source_row_fingerprint",
     }
     retained_retired_columns = retired_order_columns.intersection(
@@ -2210,6 +2226,27 @@ def _check_v18_constraints(connection, errors):
     if tuple(str(c[2]) for c in index) != ('closed_at', 'accepted_at'):
         return ('ix_execution_continuations_open',)
     return ()
+
+
+def _check_v20_constraints(connection, errors):
+    missing = []
+    if "purchase_sequence" not in {row[1] for row in connection.execute("PRAGMA table_info(order_observation_items)")}:
+        errors.append("order_observation_items.purchase_sequence is missing")
+    indexes = {row[1]: row for row in connection.execute("PRAGMA index_list(daily_supply_revisions)")}
+    for name, columns in V20_INDEX_SPECS.items():
+        if name not in indexes:
+            missing.append(name)
+        elif tuple(row[2] for row in connection.execute(f"PRAGMA index_info('{name}')")) != columns:
+            errors.append(name + " has incorrect columns")
+        elif name == "ux_daily_supply_idempotency" and (indexes[name][2] != 1 or indexes[name][4] != 0):
+            errors.append(name + " must be unconditionally unique")
+    for operation in ("update", "delete"):
+        name = "daily_supply_revisions_no_" + operation
+        row = connection.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
+        sql = " ".join(str(row[0]).lower().split()) if row else ""
+        if f"before {operation} on daily_supply_revisions" not in sql or "raise(abort, 'daily supply revision is immutable')" not in sql:
+            errors.append("missing immutable supply trigger " + name)
+    return tuple(missing)
 
 
 def _check_v19_constraints(connection, errors):

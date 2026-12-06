@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable, Mapping
@@ -38,6 +38,8 @@ BATCH_STATUSES = frozenset(
 TRADE_DAY_STATUSES = frozenset({"OPEN", "CLOSED"})
 ALLOWED_ORDER_PARENT_TYPES = frozenset({"FULL_MARKET_SCAN"})
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+JINCHENG_ORDER_PLATFORM = "锦成"
+JINCHENG_RECONCILED = "JINCHENG_RECONCILED"
 
 
 class OrderObservationError(ValueError):
@@ -52,6 +54,24 @@ class OrderObservationInput:
     order_qty: int
     order_transaction_amount: Decimal
     observed_at: datetime
+    purchase_sequence: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JinchengOrderGroupTotals:
+    product_name: str
+    grade: str
+    quantity: int
+    card_count: int
+    transaction_amount: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class JinchengOrderReconciliation:
+    delivery_date: date
+    active_delivery_date: date
+    statistics_quantity: int
+    groups: tuple[JinchengOrderGroupTotals, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +93,8 @@ class OrderObservationBatchInput:
     items: tuple[OrderObservationInput, ...] = ()
     error_code: str = ""
     error_message: str = ""
+    zero_refund_items: tuple[OrderObservationInput, ...] = ()
+    jincheng_reconciliation: JinchengOrderReconciliation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +117,7 @@ class ImportedOrderObservation:
     seller_operation_date: date
     seller_phase: SellerPhase
     raw_observation_sha256: str
+    purchase_sequence: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +160,9 @@ class OrderObservationImporter:
         claim: AutomationRunClaim,
     ) -> OrderObservationImportResult:
         normalized = normalize_order_observation_batch(batch)
+        for item in normalized.zero_refund_items:
+            if self.operational_time.classify(item.order_created_at).platform_trade_date != normalized.requested_platform_trade_date:
+                raise OrderObservationError("zero refund timestamp belongs to another trade date")
         raw_items = canonical_order_items(normalized)
         content_sha256 = order_batch_content_sha256(normalized, raw_items)
 
@@ -198,9 +224,13 @@ class OrderObservationImporter:
                         "source_row_count": len(raw_items),
                         "end_marker_kind": normalized.end_marker_kind,
                         "source_batch_status": normalized.batch_status,
+                        **_jincheng_range_metadata(normalized.jincheng_reconciliation),
                         "accepted_mapping_version": (
                             mappings.mapping_version if raw_items else ""
                         ),
+                        **({"zero_refund_items": zero_refund_items_payload(normalized),
+                            "zero_refund_count": len(normalized.zero_refund_items)}
+                           if normalized.zero_refund_items else {}),
                     }
                 )
                 connection.execute(
@@ -274,8 +304,8 @@ class OrderObservationImporter:
                 internal_sku, mapping_status, mapping_version,
                 order_qty, order_transaction_amount, observed_at,
                 seller_operation_date, seller_phase,
-                raw_observation_sha256
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                raw_observation_sha256, purchase_sequence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 item.observation_item_id,
@@ -297,6 +327,7 @@ class OrderObservationImporter:
                 item.seller_operation_date.isoformat(),
                 item.seller_phase.value,
                 item.raw_observation_sha256,
+                item.purchase_sequence,
             ),
         )
 
@@ -357,6 +388,7 @@ class OrderObservationImporter:
                     "order_transaction_amount"
                 ],
                 observed_at=raw["observed_at"],
+                purchase_sequence=raw["purchase_sequence"],
             )
             item_id = _stable_id(
                 "ORDER-ITEM",
@@ -390,6 +422,7 @@ class OrderObservationImporter:
                     ),
                     seller_phase=operational.seller_phase,
                     raw_observation_sha256=raw_sha256,
+                    purchase_sequence=raw["purchase_sequence"],
                 )
             )
         return tuple(imported)
@@ -578,10 +611,11 @@ def normalize_order_observation_batch(
     _validate_batch_state(
         capability,
         status,
+        platform=platform,
         scope_complete=batch.scope_complete,
         end_marker_verified=batch.end_marker_verified,
         end_marker_kind=batch.end_marker_kind,
-        items=batch.items,
+        items=batch.items + batch.zero_refund_items,
     )
     normalized_items = tuple(
         _normalize_order_input(
@@ -592,6 +626,24 @@ def normalize_order_observation_batch(
         )
         for item in batch.items
     )
+    normalized_refunds = tuple(
+        _normalize_order_input(item, requested_trade_date=batch.requested_platform_trade_date,
+                               scan_started_at=started, scan_completed_at=completed, zero_refund=True)
+        for item in batch.zero_refund_items
+    )
+    if len(normalized_items) + len(normalized_refunds) > 2000:
+        raise OrderObservationError("order source exceeds the row limit")
+    reconciliation = batch.jincheng_reconciliation
+    if reconciliation is not None or (
+        status == "ACCEPTED" and platform == JINCHENG_ORDER_PLATFORM
+    ):
+        if platform != JINCHENG_ORDER_PLATFORM or status != "ACCEPTED":
+            raise OrderObservationError("Jincheng reconciliation requires an accepted Jincheng batch")
+        if trade_day_status != "CLOSED" or reconciliation is None:
+            raise OrderObservationError("Jincheng acceptance requires a closed delivery date and reconciliation")
+        reconciliation = _validate_jincheng_reconciliation(
+            reconciliation, batch.requested_platform_trade_date, normalized_items
+        )
     error_code = str(batch.error_code or "").strip().upper()
     error_message = _safe_error_message(batch.error_message)
     if capability == "SUCCEEDED" and status == "ACCEPTED":
@@ -617,8 +669,10 @@ def normalize_order_observation_batch(
         page_count=int(batch.page_count),
         adapter_capabilities=capabilities,
         items=normalized_items,
+        zero_refund_items=normalized_refunds,
         error_code=error_code,
         error_message=error_message,
+        jincheng_reconciliation=reconciliation,
     )
 
 
@@ -636,6 +690,7 @@ def canonical_order_items(
             "order_qty": item.order_qty,
             "order_transaction_amount": item.order_transaction_amount,
             "observed_at": _as_utc(item.observed_at, "observed_at"),
+            "purchase_sequence": item.purchase_sequence,
         }
         for item in batch.items
     ]
@@ -647,6 +702,7 @@ def canonical_order_items(
             item["order_qty"],
             _decimal_text(item["order_transaction_amount"]),
             item["observed_at"].timestamp(),
+            item["purchase_sequence"] if item["purchase_sequence"] is not None else -1,
         )
     )
     return tuple(items)
@@ -675,6 +731,36 @@ def order_identity_fingerprint(
     return _sha256_payload(payload)
 
 
+def zero_refund_items_payload(batch: OrderObservationBatchInput) -> list[dict[str, Any]]:
+    """Keep non-trading refund facts in the existing hash-bound source JSON."""
+    records = canonical_order_items(replace(batch, items=batch.zero_refund_items, zero_refund_items=()))
+    return [{"source_status": "REFUNDED", "order_created_at": _datetime_text(row["order_created_at"]),
+             "platform_product_name": row["platform_product_name"], "grade": row["grade"],
+             "order_qty": row["order_qty"], "order_transaction_amount": _decimal_text(row["order_transaction_amount"]),
+             "observed_at": _datetime_text(row["observed_at"]),
+             **({"purchase_sequence": row["purchase_sequence"]} if row.get("purchase_sequence") is not None else {})}
+            for row in records]
+
+
+def zero_refund_items_from_metadata(metadata: Mapping[str, Any]) -> tuple[OrderObservationInput, ...]:
+    rows = metadata.get("zero_refund_items", [])
+    if not isinstance(rows, list) or len(rows) > 2000:
+        raise OrderObservationError("invalid zero refund source records")
+    count = metadata.get("zero_refund_count", 0)
+    if type(count) is not int or count != len(rows):
+        raise OrderObservationError("zero refund count does not match")
+    allowed = {"source_status", "order_created_at", "platform_product_name", "grade", "order_qty",
+               "order_transaction_amount", "observed_at", "purchase_sequence"}
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - allowed or row.get("source_status") != "REFUNDED":
+            raise OrderObservationError("invalid zero refund source fields")
+        result.append(OrderObservationInput(_datetime(row["order_created_at"]), row["platform_product_name"],
+                      row["grade"], row["order_qty"], Decimal(row["order_transaction_amount"]),
+                      _datetime(row["observed_at"]), row.get("purchase_sequence")))
+    return tuple(result)
+
+
 def raw_observation_sha256(
     *,
     platform_name: str,
@@ -686,6 +772,7 @@ def raw_observation_sha256(
     order_qty: int,
     order_transaction_amount: Decimal,
     observed_at: datetime,
+    purchase_sequence: int | None = None,
 ) -> str:
     payload = {
         "raw_observation_version": RAW_ORDER_OBSERVATION_VERSION,
@@ -705,6 +792,8 @@ def raw_observation_sha256(
             _as_utc(observed_at, "observed_at")
         ),
     }
+    if purchase_sequence is not None:
+        payload["purchase_sequence"] = purchase_sequence
     return _sha256_payload(payload)
 
 
@@ -729,6 +818,7 @@ def order_batch_content_sha256(
         "end_marker_verified": batch.end_marker_verified,
         "end_marker_kind": batch.end_marker_kind,
         "page_count": batch.page_count,
+        **_jincheng_range_metadata(batch.jincheng_reconciliation),
         "adapter_capabilities": dict(
             sorted(batch.adapter_capabilities.items())
         ),
@@ -744,12 +834,15 @@ def order_batch_content_sha256(
                     item["order_transaction_amount"]
                 ),
                 "observed_at": _datetime_text(item["observed_at"]),
+                **({"purchase_sequence": item["purchase_sequence"]} if item.get("purchase_sequence") is not None else {}),
             }
             for item in source_items
         ],
         "error_code": batch.error_code,
         "error_message": batch.error_message,
     }
+    if batch.zero_refund_items:
+        payload["zero_refund_items"] = zero_refund_items_payload(batch)
     return _sha256_payload(payload)
 
 
@@ -759,6 +852,7 @@ def _normalize_order_input(
     requested_trade_date: date,
     scan_started_at: datetime,
     scan_completed_at: datetime,
+    zero_refund: bool = False,
 ) -> OrderObservationInput:
     product_name = str(item.platform_product_name or "").strip()
     grade = str(item.grade or "").strip()
@@ -772,9 +866,13 @@ def _normalize_order_input(
         raise OrderObservationError(
             "item observed_at must be within its scan interval"
         )
-    if isinstance(item.order_qty, bool) or int(item.order_qty) <= 0:
+    if not zero_refund and (isinstance(item.order_qty, bool) or int(item.order_qty) <= 0):
         raise OrderObservationError("order_qty must be a positive integer")
     amount = _decimal(item.order_transaction_amount)
+    if zero_refund and (type(item.order_qty) is not int or item.order_qty != 0 or amount != 0):
+        raise OrderObservationError("zero refund requires exact zero quantity and amount")
+    if item.purchase_sequence is not None and (type(item.purchase_sequence) is not int or not 0 < item.purchase_sequence < 2**63):
+        raise OrderObservationError("purchase_sequence must be a positive integer or missing")
     return OrderObservationInput(
         order_created_at=created_at,
         platform_product_name=product_name,
@@ -782,13 +880,80 @@ def _normalize_order_input(
         order_qty=int(item.order_qty),
         order_transaction_amount=amount,
         observed_at=observed_at,
+        purchase_sequence=item.purchase_sequence,
     )
+
+
+def _validate_jincheng_reconciliation(
+    evidence: JinchengOrderReconciliation,
+    requested_date: date,
+    items: tuple[OrderObservationInput, ...],
+) -> JinchengOrderReconciliation:
+    if (
+        evidence.delivery_date != requested_date
+        or type(evidence.active_delivery_date) is not date
+        or evidence.active_delivery_date <= requested_date
+    ):
+        raise OrderObservationError("Jincheng delivery date must precede the active delivery date")
+    if type(evidence.statistics_quantity) is not int or evidence.statistics_quantity < 0:
+        raise OrderObservationError("Invalid Jincheng statistics quantity")
+    actual = {}
+    for item in items:
+        key = (item.platform_product_name, item.grade)
+        count, quantity, amount = actual.get(key, (0, 0, Decimal(0)))
+        actual[key] = count + 1, quantity + item.order_qty, amount + item.order_transaction_amount
+
+    groups = {}
+    for group in evidence.groups:
+        key = (group.product_name.strip(), group.grade.strip())
+        if (
+            not all(key)
+            or key in groups
+            or type(group.card_count) is not int
+            or type(group.quantity) is not int
+            or group.card_count <= 0
+            or group.quantity <= 0
+        ):
+            raise OrderObservationError("Invalid or repeated Jincheng reconciliation group")
+        amount = _decimal(group.transaction_amount)
+        if actual.get(key) != (group.card_count, group.quantity, amount):
+            raise OrderObservationError("Jincheng order group does not reconcile")
+        groups[key] = JinchengOrderGroupTotals(*key, group.quantity, group.card_count, amount)
+    if actual.keys() != groups.keys() or sum(group.quantity for group in groups.values()) != evidence.statistics_quantity:
+        raise OrderObservationError("Jincheng order groups do not reconcile to statistics")
+    return JinchengOrderReconciliation(
+        requested_date, evidence.active_delivery_date, evidence.statistics_quantity,
+        tuple(groups[key] for key in sorted(groups)),
+    )
+
+
+def _jincheng_range_metadata(evidence: JinchengOrderReconciliation | None) -> dict:
+    if evidence is None:
+        return {}
+    return {
+        "jincheng_reconciliation": {
+            "delivery_date": evidence.delivery_date.isoformat(),
+            "active_delivery_date": evidence.active_delivery_date.isoformat(),
+            "statistics_quantity": evidence.statistics_quantity,
+            "groups": [
+                {
+                    "product_name": group.product_name,
+                    "grade": group.grade,
+                    "quantity": group.quantity,
+                    "card_count": group.card_count,
+                    "transaction_amount": _decimal_text(group.transaction_amount),
+                }
+                for group in evidence.groups
+            ],
+        }
+    }
 
 
 def _validate_batch_state(
     capability: str,
     status: str,
     *,
+    platform: str,
     scope_complete: bool,
     end_marker_verified: bool,
     end_marker_kind: str,
@@ -816,9 +981,10 @@ def _validate_batch_state(
             raise OrderObservationError(
                 "an accepted empty page requires TRUSTED_EMPTY"
             )
-        if items and marker != "NO_MORE":
+        expected = JINCHENG_RECONCILED if platform == JINCHENG_ORDER_PLATFORM else "NO_MORE"
+        if items and marker != expected:
             raise OrderObservationError(
-                "an accepted data page requires NO_MORE"
+                f"an accepted data page requires {expected}"
             )
     if status in {"UNAVAILABLE", "FAILED"} and items:
         raise OrderObservationError(
@@ -869,6 +1035,7 @@ def _result_from_database(
         ),
         error_code=str(batch_row["error_code"]),
         error_message=str(batch_row["error_message"]),
+        zero_refund_items=zero_refund_items_from_metadata(requested_range),
     )
     return _result_from_values(
         batch,
@@ -950,6 +1117,7 @@ def _item_from_row(row: sqlite3.Row) -> ImportedOrderObservation:
         ),
         seller_phase=SellerPhase(str(row["seller_phase"])),
         raw_observation_sha256=str(row["raw_observation_sha256"]),
+        purchase_sequence=row["purchase_sequence"],
     )
 
 

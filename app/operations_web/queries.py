@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import quote, urlencode
 
+from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM
 from app.enums import (
     DataQualityLevel,
     ReviewTaskStatus,
@@ -25,9 +26,11 @@ from app.enums import (
 from app.exceptions import ValidationError
 from app.models import Product, ReviewTask, Task
 from app.operations_web.composition import OperationsWebPaths
+from app.operations_web.rendering import current_sales_provider_label
 from app.operations_web.read_models import (
     AutomationControlReadModel,
     ComponentReadModel,
+    CurrentSalesRecoveryControlReadModel,
     DatabaseReadModel,
     DetailFieldReadModel,
     DetailReadModel,
@@ -65,6 +68,8 @@ from app.services.automation import (
 )
 from app.services.automation_configuration import CONFIGURABLE_JOB_TYPES
 from app.services.operational_time import OperationalTimeContext, OperationalTimeService
+from app.services.current_sales import CurrentSalesQueryService, CurrentSalesState, CurrentSalesView
+from app.services.current_sales_recovery import CurrentSalesRecoveryService, RECOVERY_JOB_ID, ORDER_JOB_ID
 from app.services.authoritative_inventory import InventoryProvider
 from app.services.runtime_master_data import RuntimeMasterDataProvider
 from app.services.notification_outbox import (
@@ -188,7 +193,11 @@ class OperationsQueryService:
         *,
         master_data_provider: RuntimeMasterDataProvider | None = None,
         now_provider: Callable[[], datetime] | None = None,
+        current_sales_expected_cadence: timedelta | None = None,
     ) -> None:
+        if current_sales_expected_cadence is not None and current_sales_expected_cadence <= timedelta(0):
+            raise ValueError("current sales cadence must be positive")
+        self.current_sales_expected_cadence = current_sales_expected_cadence
         self.runtime = runtime_repository
         self.paths = paths
         self.automation = AutomationRepository(runtime_repository)
@@ -202,6 +211,16 @@ class OperationsQueryService:
             platform_mappings_workbook=paths.platform_mappings_workbook,
         )
         self.now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+
+    def current_sales(
+        self, *, platform_name: str, platform_product_name: str, grade: str,
+        expected_cadence: timedelta,
+    ) -> CurrentSalesState:
+        """F1 query seam; current production pages retain their cutover gate."""
+        return CurrentSalesQueryService(self.runtime).read(
+            platform_name=platform_name, platform_product_name=platform_product_name,
+            grade=grade, now=self._now(), expected_cadence=expected_cadence,
+        )
 
     def notification_drawer(self) -> NotificationDrawerReadModel:
         items: list[NotificationItemReadModel] = []
@@ -307,6 +326,8 @@ class OperationsQueryService:
             )
 
         context = time_result.context
+        if self.current_sales_expected_cadence is not None:
+            return self._current_sales_today(context, now, drawer, inventory_value, inventory_state)
         platform_summaries = ()
         summary_error = ""
         if self._schema_is_ready():
@@ -429,7 +450,7 @@ class OperationsQueryService:
                 if selected_date is not None
                 else _state_table("freshness", "质量与新鲜度", time_result.state)
             )
-            title = "质量与新鲜度"
+            title = "当前销量与新鲜度" if self.current_sales_expected_cadence is not None else "质量与新鲜度"
             route = "/database/quality"
         else:
             options = BUSINESS_DATASETS
@@ -468,7 +489,9 @@ class OperationsQueryService:
         platform_options = tuple(
             dict.fromkeys(
                 ([platform_name] if platform_name else [])
-                + list(self._platform_options(selected_date))
+                + ([MAYI_HUATUAN_PLATFORM]
+                   if section == "quality" and self.current_sales_expected_cadence is not None
+                   else list(self._platform_options(selected_date)))
             )
         )
         notice = (
@@ -476,6 +499,8 @@ class OperationsQueryService:
             if section == "sales-analysis"
             else ""
         )
+        if section == "quality" and self.current_sales_expected_cadence is not None:
+            notice = table.state.detail
         if selected_date is None:
             time_notice = f"{time_result.state.title}：{time_result.state.detail}"
             notice = f"{notice} {time_notice}".strip()
@@ -573,6 +598,8 @@ class OperationsQueryService:
         try:
             selected_jobs = {}
             for job in self.automation.list_jobs():
+                if job.job_id in {RECOVERY_JOB_ID, ORDER_JOB_ID}:
+                    continue
                 if job.job_type not in CONFIGURABLE_JOB_TYPES:
                     continue
                 previous = selected_jobs.get(job.job_type)
@@ -724,6 +751,7 @@ class OperationsQueryService:
             pending_task_options=pending_task_options,
             pending_review_options=pending_review_options,
             automation_options=automation_options,
+            current_sales_recovery=self.current_sales_recovery_control(),
             inventory_alert_options=inventory_alert_options,
             task_idempotency_key="web-task:" + secrets.token_urlsafe(18),
             execution_idempotency_key=(
@@ -733,6 +761,32 @@ class OperationsQueryService:
                 "web-automation-rerun:" + secrets.token_urlsafe(18)
             ),
         )
+
+    def current_sales_recovery_control(self) -> CurrentSalesRecoveryControlReadModel | None:
+        if self.current_sales_expected_cadence is None:
+            return None
+        service = CurrentSalesRecoveryService(self.runtime, expected_cadence=self.current_sales_expected_cadence)
+        try:
+            job = service.configured_job()
+            now = self._now()
+            current = service.current(now=now)
+            health = service.health(current, now=now)
+            can_request = job.enabled and health.level in {"S3", "S4"} and (
+                not health.recovery_run_id or health.owner == "Human"
+            )
+            detail = health.next_step
+            if not job.enabled:
+                detail += "；恢复方案已停用，请管理员检查宿主配置。"
+            return CurrentSalesRecoveryControlReadModel(
+                state=StateReadModel(ReadState.READY if health.level == "S0" else ReadState.INCOMPLETE,
+                                     f"观察健康 {health.level}", detail),
+                trade_date=current.scope.platform_trade_date.isoformat(),
+                previous_run_id=health.recovery_run_id, can_request=can_request,
+            )
+        except Exception:
+            return CurrentSalesRecoveryControlReadModel(StateReadModel(
+                ReadState.UNAVAILABLE, "只读恢复暂不可用", "请管理员核对当前销售恢复配置与时间策略。",
+            ))
 
     def system(self) -> SystemReadModel:
         now = self._now()
@@ -1601,6 +1655,9 @@ class OperationsQueryService:
         )
 
     def _quality_table(self, page: int, trade_date: date, platform_name: str) -> TableReadModel:
+        if self.current_sales_expected_cadence is not None:
+            view, state = self._current_sales_view(self._now(), trade_date, platform_name)
+            return self._current_sales_table(view, state, page=page, trade_date=trade_date, platform_name=platform_name)
         return self._summary_table(
             "freshness",
             "质量与新鲜度",
@@ -1610,6 +1667,84 @@ class OperationsQueryService:
             scope_type="PLATFORM",
             current_only=True,
             detail_kind="settlement",
+        )
+
+    def _current_sales_view(
+        self, now: datetime, trade_date: date, platform_name: str = "",
+    ) -> tuple[CurrentSalesView | None, StateReadModel]:
+        if platform_name and platform_name != MAYI_HUATUAN_PLATFORM:
+            return None, StateReadModel(ReadState.UNAVAILABLE, "来源不可用", "该平台尚未接入当前销售查询。")
+        try:
+            assert self.current_sales_expected_cadence is not None
+            view = CurrentSalesQueryService(self.runtime).read_all(
+                platform_name=MAYI_HUATUAN_PLATFORM, now=now,
+                expected_cadence=self.current_sales_expected_cadence,
+            )
+            health = CurrentSalesRecoveryService(
+                self.runtime, expected_cadence=self.current_sales_expected_cadence,
+            ).health(view.total, now=now)
+        except Exception as exc:
+            LOGGER.warning("Current sales read failed: %s", type(exc).__name__)
+            return None, StateReadModel(ReadState.FAILED, "当前销量读取失败", "请检查运行数据与时间策略；本页没有可用销量。")
+        if view.total.scope.platform_trade_date != trade_date:
+            return None, StateReadModel(ReadState.UNAVAILABLE, "非当前交易日", "当前销售查询仅展示当前平台交易日；历史日期请查看交易日结算。")
+        state = _current_sales_state(view.total)
+        return view, replace(state, detail=f"{state.detail} 观察健康 {health.level}：{health.next_step}。")
+
+    def _current_sales_today(self, context, now, drawer, inventory_value, inventory_state):
+        view, state = self._current_sales_view(now, context.platform_trade_date)
+        total = view.total if view is not None else None
+        selected = total.selected if total is not None else None
+        return TodayReadModel(
+            platform_trade_date=context.platform_trade_date.isoformat(),
+            observed_at=_datetime(selected.observed_at) if selected else "不可用",
+            trade_day_status="OPEN", phase_label=PHASE_LABELS.get(context.seller_phase, "当前销售时段"),
+            state=state,
+            metrics=(
+                MetricReadModel("当前交易日累计销量", _qty(total.quantity if total else None),
+                                f"单位：扎；仅蚂蚁花团，来源：{current_sales_provider_label(selected.provider if selected else None)}", state.state),
+                MetricReadModel("当前可售库存", _qty(inventory_value), "实物库存参考，与累计销量分别读取", inventory_state),
+            ),
+            products=self._current_sales_table(view, state, page=1),
+            todo_items=drawer.items,
+            timeline=(("当前销量", state.title, state.detail),),
+        )
+
+    def _current_sales_table(
+        self, view: CurrentSalesView | None, state: StateReadModel, *, page: int,
+        trade_date: date | None = None, platform_name: str = "",
+    ) -> TableReadModel:
+        facts = (view.total, *view.groups) if view is not None else ()
+        projections = {item.source.scope: item for item in view.sku_projections} if view else {}
+        projection_labels = {
+            "MAPPING_HISTORY_UNPROVEN": "缺少全时段映射证明",
+            "MAPPING_RANGE_NOT_UNIQUE": "全时段归属不唯一或有缺口",
+            "UNIT_MISMATCH": "数量单位不一致",
+            "SALES_UNAVAILABLE": "销量不可用",
+        }
+        rows = tuple(
+            (
+                item.scope.platform_product_name or "平台合计", item.scope.grade or "—",
+                "—" if item.quantity is None else str(item.quantity), item.scope.unit,
+                current_sales_provider_label(item.selected.provider) if item.selected else "—",
+                _datetime(item.selected.observed_at) if item.selected else "—",
+                _datetime(item.selected.observed_through) if item.selected else "—",
+                _current_sales_state(item).title,
+                (projections[item.scope].internal_sku or projection_labels.get(projections[item.scope].reason, "归属未证实"))
+                if item.scope in projections else "—",
+            ) for item in facts
+        )
+        offset = (page - 1) * DEFAULT_PAGE_SIZE
+        selected_date = trade_date or (view.total.scope.platform_trade_date if view else None)
+        return self._table(
+            dataset="freshness", title="当前销量与新鲜度",
+            columns=("品种", "等级", "累计销量", "单位", "来源", "观察开始", "观察结束", "状态", "SKU 归属"),
+            rows=rows[offset:offset + DEFAULT_PAGE_SIZE], state=state, page=page,
+            has_next=len(rows) > offset + DEFAULT_PAGE_SIZE,
+            base_path="/database/quality", query={
+                "dataset": "freshness", "platform": platform_name,
+                "trade_date": selected_date.isoformat() if selected_date else "",
+            },
         )
 
     def _today_product_table(
@@ -2408,6 +2543,19 @@ def _failed_table(
         state=StateReadModel(ReadState.FAILED, "读取失败", "请稍后重试；如持续失败，请联系管理员。"),
         page_size=page_size,
     )
+
+
+def _current_sales_state(item: CurrentSalesState) -> StateReadModel:
+    if item.quality == "CONFLICT":
+        return StateReadModel(ReadState.INCOMPLETE, "销量来源冲突", "现有观察无法确定一致的累计销量，请核对完整来源；本页不推算销量。")
+    if item.quantity is None:
+        return StateReadModel(ReadState.UNAVAILABLE, "当前销量不可用", "尚无当前交易日的完整合格来源，请完成只读采集；缺失不代表零销量。")
+    if item.freshness == "STALE":
+        return StateReadModel(ReadState.STALE, "销量已过期", "保留上次合格累计值，请刷新只读采集；观察时间没有续期。")
+    if item.quantity == 0:
+        return StateReadModel(ReadState.TRUSTWORTHY_ZERO, "可信零销量", "完整来源已确认该范围累计销量为零。")
+    provider = current_sales_provider_label(item.selected.provider if item.selected else None)
+    return StateReadModel(ReadState.READY, "当前销量可用", f"销量来自{provider}；SKU 归属另按完整累计时段校验。")
 
 
 def _qty(value: int | None) -> str:

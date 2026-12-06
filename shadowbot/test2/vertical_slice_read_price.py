@@ -1025,6 +1025,7 @@ UI_STATE_NODE_NAMES = (
     "StaticText",
     "Edit",
     "TextBox",
+    "input",
     "wx-input",
     "Button",
     "wx-button",
@@ -1033,6 +1034,18 @@ LOGIN_REQUIRED_MARKERS = (
     "欢迎使用蚂蚁花团供应商端",
     "请输入您的账号",
     "请输入您的密码",
+)
+MAYI_LOGIN_SUPPLIER_MODE = "当前登录：供应商主账号"
+MAYI_LOGIN_EMPLOYEE_MODE = "当前登录：员工账号"
+MAYI_LOGIN_MODES = (MAYI_LOGIN_SUPPLIER_MODE, MAYI_LOGIN_EMPLOYEE_MODE)
+MAYI_LOGIN_PHONE = "请输入登录手机号"
+MAYI_LOGIN_PASSWORD = "请输入登录密码"
+MAYI_LOGIN_SUBMIT = "登录供应商端"
+MAYI_LOGIN_MARKERS = (
+    *MAYI_LOGIN_MODES,
+    MAYI_LOGIN_PHONE,
+    MAYI_LOGIN_PASSWORD,
+    MAYI_LOGIN_SUBMIT,
 )
 LOGIN_VERIFICATION_MARKERS = (
     "验证码",
@@ -1067,6 +1080,10 @@ IGNORED_UI_CHROME_LABELS = (
 
 def _login_required_from_labels(labels):
     normalized = [_normalize_text(label) for label in labels if str(label).strip()]
+    mayi_hits = [marker for marker in MAYI_LOGIN_MARKERS if marker in normalized]
+    has_welcome = LOGIN_REQUIRED_MARKERS[0] in normalized
+    if mayi_hits and (has_welcome or len(mayi_hits) >= 2):
+        return True, mayi_hits
     marker_hits = [
         marker
         for marker in LOGIN_REQUIRED_MARKERS
@@ -1156,8 +1173,7 @@ def _collect_ui_state_labels(window):
 
 
 def _raise_classified_ui_error(window):
-    labels_seen = _collect_ui_state_labels(window)
-    ui_error_code, marker_hits = _classify_unavailable_ui(labels_seen)
+    ui_error_code, marker_hits = _classify_unavailable_ui(_collect_ui_state_labels(window))
     if not ui_error_code:
         return
     messages = {
@@ -1167,11 +1183,7 @@ def _raise_classified_ui_error(window):
     }
     raise SliceError(
         ui_error_code,
-        messages[ui_error_code]
-        + "；matched="
-        + str(marker_hits)
-        + "; labels_seen="
-        + str(labels_seen[:30]),
+        messages[ui_error_code] + "；matched=" + str(marker_hits),
         retryable=ui_error_code != "LOGIN_REQUIRED",
     )
 
@@ -1184,6 +1196,80 @@ def _login_config_value(login_config, name, default=""):
 
 def _safe_login_markers(markers):
     return [str(marker)[:80] for marker in markers[:5]]
+
+
+def _mayi_login_edit_selector():
+    # The current WebView exposes the placeholder as the outer UIA Edit value.
+    # Keep the captured window and Page-Frame, dropping the old form indexes.
+    base = package.selector("登录页_密码输入框")
+    value = copy.deepcopy(base.__dict__["value"])
+    value["id"] = str(uuid.uuid4())
+    value["name"] = "dynamic_mayi_login_Edit"
+    value["screenshot"] = ""
+    for node in value["path"]:
+        if node.get("type") == "uia" and node.get("name") != "Document":
+            node["selected"] = False
+    target = value["path"][-1]
+    target.update(name="Edit", type="uia", selected=True, attributes=[])
+    return Selector(value)
+
+
+def _find_mayi_login_control(window, node_names, labels, timeout_seconds, *, expected_label=None):
+    selectors = []
+    for node_name in node_names:
+        if node_name == "Edit":
+            try:
+                selectors.append(_mayi_login_edit_selector())
+            except Exception:
+                # The new page can also expose a native ACC input on hosts
+                # without the legacy UIA capture installed.
+                continue
+        else:
+            selectors.append(_generic_acc_node_selector(node_name, "dynamic_mayi_login_" + node_name))
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        for selector in selectors:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            try:
+                elements = window.find_all(selector, timeout=min(0.5, remaining))
+            except Exception:
+                continue
+            matches = []
+            for element in elements:
+                element_labels = {_normalize_text(label) for label in _element_label(element)}
+                matches.extend((element, label) for label in labels if label in element_labels)
+            if len(matches) > 1:
+                raise SliceError("LOGIN_AUTOFILL_FAILED", "new login control is ambiguous", retryable=False)
+            if matches and expected_label in (None, matches[0][1]):
+                return matches[0]
+        sleep(0.2)
+    raise SliceError("LOGIN_AUTOFILL_FAILED", "new login control could not be confirmed", retryable=False)
+
+
+def _prepare_mayi_employee_login(window, result, timeout_seconds):
+    _, mode = _find_mayi_login_control(window, ("StaticText",), MAYI_LOGIN_MODES, timeout_seconds)
+    if mode == MAYI_LOGIN_SUPPLIER_MODE:
+        employee_tab, _ = _find_mayi_login_control(window, ("StaticText",), ("员工账号",), timeout_seconds)
+        employee_tab.click()
+        _find_mayi_login_control(
+            window,
+            ("StaticText",),
+            MAYI_LOGIN_MODES,
+            timeout_seconds,
+            expected_label=MAYI_LOGIN_EMPLOYEE_MODE,
+        )
+        result.setdefault("login", {}).update(
+            {"employee_mode_clicked": True, "employee_mode_clicked_at": _now_iso()}
+        )
+    account, _ = _find_mayi_login_control(window, ("input", "Edit"), (MAYI_LOGIN_PHONE,), timeout_seconds)
+    password, _ = _find_mayi_login_control(window, ("input", "Edit"), (MAYI_LOGIN_PASSWORD,), timeout_seconds)
+    submit, _ = _find_mayi_login_control(window, ("wx-button", "Button"), (MAYI_LOGIN_SUBMIT,), timeout_seconds)
+    _find_mayi_login_control(
+        window, ("StaticText",), MAYI_LOGIN_MODES, timeout_seconds, expected_label=MAYI_LOGIN_EMPLOYEE_MODE
+    )
+    return account, password, submit
 
 
 def _wait_for_manual_login_verification(window, request, result, timeout_seconds, login_config, markers):
@@ -1264,7 +1350,11 @@ def _attempt_automatic_login(window, request, result, timeout_seconds, login_con
     account_selector = str(_login_config_value(login_config, "account_selector", "")).strip()
     password_selector = str(_login_config_value(login_config, "password_selector", "")).strip()
     submit_selector = str(_login_config_value(login_config, "submit_selector", "")).strip()
-    if not account_selector or not password_selector or not submit_selector or (employee_mode_required and not employee_mode_selector):
+    new_login_page = any(marker in MAYI_LOGIN_MARKERS for marker in markers)
+    if not new_login_page and (
+        not account_selector or not password_selector or not submit_selector
+        or (employee_mode_required and not employee_mode_selector)
+    ):
         raise SliceError("LOGIN_AUTOMATION_NOT_CONFIGURED", "login selectors are not configured", retryable=False)
     if bool(result.get("login", {}).get("account_password_submitted")):
         raise SliceError(
@@ -1272,6 +1362,15 @@ def _attempt_automatic_login(window, request, result, timeout_seconds, login_con
             "account/password login was already submitted for this attempt",
             retryable=False,
         )
+    if new_login_page:
+        try:
+            account, password, submit = _prepare_mayi_employee_login(window, result, timeout_seconds)
+        except SliceError:
+            raise
+        except Exception as exc:
+            raise SliceError(
+                "LOGIN_AUTOFILL_FAILED", "employee login controls could not be prepared", retryable=False
+            ) from exc
     try:
         credentials = credential_provider.get_login_credentials()
     except Exception as exc:
@@ -1286,7 +1385,7 @@ def _attempt_automatic_login(window, request, result, timeout_seconds, login_con
             retryable=False,
         ) from exc
     try:
-        if employee_mode_selector:
+        if not new_login_page and employee_mode_selector:
             _find_element(window, employee_mode_selector, timeout_seconds).click()
             sleep(max(float(_login_config_value(login_config, "employee_mode_wait_seconds", 1)), 0.0))
             result.setdefault("login", {}).update(
@@ -1295,9 +1394,21 @@ def _attempt_automatic_login(window, request, result, timeout_seconds, login_con
                     "employee_mode_clicked_at": _now_iso(),
                 }
             )
-        _set_login_input_value(_find_element(window, account_selector, timeout_seconds), credentials.account)
-        _set_login_input_value(_find_element(window, password_selector, timeout_seconds), credentials.password)
-        _find_element(window, submit_selector, timeout_seconds).click()
+        if not new_login_page:
+            account = _find_element(window, account_selector, timeout_seconds)
+            password = _find_element(window, password_selector, timeout_seconds)
+            submit = _find_element(window, submit_selector, timeout_seconds)
+        _set_login_input_value(account, credentials.account)
+        _set_login_input_value(password, credentials.password)
+        if new_login_page:
+            _find_mayi_login_control(
+                window,
+                ("StaticText",),
+                MAYI_LOGIN_MODES,
+                timeout_seconds,
+                expected_label=MAYI_LOGIN_EMPLOYEE_MODE,
+            )
+        submit.click()
     except Exception as exc:
         raise SliceError(
             "LOGIN_AUTOFILL_FAILED",

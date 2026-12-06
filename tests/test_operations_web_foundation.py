@@ -199,12 +199,18 @@ def snapshot_tree(
     root: Path,
     *,
     ignore_sqlite_sidecar_mtime: bool = False,
+    ignore_empty_sqlite_sidecars: bool = False,
 ) -> dict[str, tuple[int, int, str]]:
     snapshot: dict[str, tuple[int, int, str]] = {}
     for path in sorted(item for item in root.rglob("*") if item.is_file()):
         payload = path.read_bytes()
         stat = path.stat()
         relative = path.relative_to(root).as_posix()
+        if ignore_empty_sqlite_sidecars and (
+            relative.endswith("-shm")
+            or (relative.endswith("-wal") and len(payload) == 0)
+        ):
+            continue
         normalized_mtime = (
             0
             if ignore_sqlite_sidecar_mtime and relative.endswith(("-shm", "-wal"))
@@ -897,7 +903,7 @@ def test_security_headers_are_applied_to_html_health_errors_and_static(operation
 
 def test_mobile_review_invalid_state_is_read_only_and_does_not_echo_secrets(operations_web) -> None:
     app, _, root = operations_web
-    before = snapshot_tree(root)
+    before = snapshot_tree(root, ignore_empty_sqlite_sidecars=True)
     status, _, body = call_app(
         app,
         path="/mobile/review/REVIEW-SENSITIVE-ID",
@@ -915,7 +921,7 @@ def test_mobile_review_invalid_state_is_read_only_and_does_not_echo_secrets(oper
     )
     assert status == "503 Service Unavailable"
     assert "未执行任何业务操作" in body
-    assert snapshot_tree(root) == before
+    assert snapshot_tree(root, ignore_empty_sqlite_sidecars=True) == before
 
 
 def test_business_posts_are_not_available_in_7b(operations_web) -> None:

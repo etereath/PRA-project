@@ -69,6 +69,7 @@ REVIEW_TYPE_LABELS = {
     "manual_price_review": "人工价格复核",
     "below_break_even_review": "低于保本价复核",
     "manual_review": "人工复核",
+    "daily_sales_closing": "历史日结 S2 复核",
     "emergency_protection": "价格异常处理",
 }
 NOTIFICATION_TYPE_TITLES = {
@@ -87,6 +88,8 @@ NOTIFICATION_TYPE_TITLES = {
     "incident_task_unknown": "处置结果待确认",
     "inventory_low": "库存偏低",
     "inventory_recovered": "库存已恢复",
+    "current_sales_health": "当前销量观察状态变化",
+    "daily_sales_closing": "历史日结需要处理",
 }
 
 
@@ -989,7 +992,7 @@ class NotificationOutboxService:
         from app.services.runtime import ReviewTokenService
 
         review = self.repository.get_review_task(notification.related_review_task_id)
-        if review is not None and review.review_type == "price_execution_unknown":
+        if review is not None and review.review_type in {"price_execution_unknown", "daily_sales_closing"}:
             # This todo requires a signed-in authorized administrator; the
             # backend selects and validates the persisted platform evidence.
             return notification, ""

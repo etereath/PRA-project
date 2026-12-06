@@ -35,6 +35,11 @@ from app.operations_web.presenters import (
 from app.operations_web.queries import OperationsQueryService
 from app.operations_web.rendering import html, render_template, static_text
 from app.operations_web.security import Response, internal_error_response
+from app.operations_web.supply import render_supply, supply_url
+from app.services.daily_supply import DailySupplyService
+from app.services.daily_closing import DailyClosingService
+from app.operations_web.closing import render_closing
+from app.services.product_mapping import normalize_mapping_text
 from app.services.authoritative_inventory import (
     InventoryApplicationService,
     InventoryAuthorityError,
@@ -72,6 +77,7 @@ from app.services.operations_maintenance import (
     OperationsMaintenanceError,
 )
 from app.services.security import LOGIN_RATE_LIMITER, record_security_event
+from app.services.current_sales_recovery import CurrentSalesRecoveryService, RECOVERY_JOB_ID, ORDER_JOB_ID
 from app.exceptions import MobileReviewTransactionError, ValidationError
 from app.mobile_review_http import mobile_review_http_status
 from app.services.workflow import resolve_mobile_review
@@ -105,6 +111,8 @@ PROTECTED_ROUTES: dict[str, tuple[str, Capability]] = {
     "/today": ("今日", Capability.VIEW_TODAY),
     "/database": ("数据库", Capability.VIEW_DATABASE),
     "/management": ("业务管理", Capability.MANAGE_BUSINESS),
+    "/management/supply": ("供给与结余", Capability.MANAGE_BUSINESS),
+    "/management/closing": ("历史日结", Capability.MANAGE_BUSINESS),
     "/system": ("系统", Capability.VIEW_SYSTEM),
     "/system/notifications": ("通知通路", Capability.SYSTEM_ADMIN),
     "/system/data": ("数据与备份", Capability.SYSTEM_ADMIN),
@@ -196,8 +204,15 @@ class RedactingRequestHandler(WSGIRequestHandler):
 
 
 class OperationsWebApplication:
-    def __init__(self, container: OperationsWebContainer) -> None:
+    def __init__(
+        self, container: OperationsWebContainer, *,
+        current_sales_expected_cadence: timedelta | None = None,
+    ) -> None:
         self.container = container
+        if current_sales_expected_cadence is None:
+            current_sales_expected_cadence = container.settings.current_sales_expected_cadence
+        from app.services.current_sales_recovery import runtime_sales_cadence
+        current_sales_expected_cadence = runtime_sales_cadence(container.runtime_repository, current_sales_expected_cadence)
         self.master_data = RuntimeMasterDataProvider(
             container.runtime_repository,
             configured_account_id=container.settings.account_id,
@@ -211,7 +226,19 @@ class OperationsWebApplication:
             container.runtime_repository,
             container.settings.paths,
             master_data_provider=self.master_data,
+            current_sales_expected_cadence=current_sales_expected_cadence,
         )
+        self.current_sales_recovery = (
+            CurrentSalesRecoveryService(container.runtime_repository, expected_cadence=current_sales_expected_cadence)
+            if current_sales_expected_cadence is not None else None
+        )
+        self.daily_supply = (
+            DailySupplyService(container.runtime_repository, authorization=container.authorization,
+                               master_data=self.master_data, expected_cadence=current_sales_expected_cadence,
+                               clock=lambda: self.queries._now())
+            if current_sales_expected_cadence is not None else None
+        )
+        self.daily_closing = DailyClosingService(container.runtime_repository) if current_sales_expected_cadence is not None else None
         inventory_alerts = InventoryAlertService(container.runtime_repository)
         self.inventory_application = InventoryApplicationService(
             container.runtime_repository,
@@ -243,6 +270,7 @@ class OperationsWebApplication:
             execution_profile=container.settings.environment,
             configured_account_id=container.settings.account_id,
             master_data_provider=self.master_data,
+            current_sales_expected_cadence=current_sales_expected_cadence,
         )
         self.price_resolution = PriceExecutionResolutionApplicationService(self.execution_authorization)
         self.review_resolution = ReviewResolutionApplicationService(
@@ -349,6 +377,16 @@ class OperationsWebApplication:
                 return self._method_not_allowed("POST")
             return self._inventory_adjustment(environ)
 
+        if path == "/management/supply/revisions":
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._supply_revision(environ)
+
+        if path == "/management/closing/maintenance":
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._closing_maintenance(environ)
+
         if path == "/management/master-data/products":
             if method != "POST":
                 return self._method_not_allowed("POST")
@@ -408,6 +446,11 @@ class OperationsWebApplication:
             if method != "POST":
                 return self._method_not_allowed("POST")
             return self._automation_rerun(environ)
+
+        if path == "/management/automation/current-sales-recovery":
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._current_sales_recovery_request(environ)
 
         if path == "/system/worker-recovery":
             if method != "POST":
@@ -622,6 +665,37 @@ class OperationsWebApplication:
                     platform_name=self._first(query, "platform").strip(),
                 )
             )
+        elif path == "/management/closing":
+            if self.daily_closing is None or not self.daily_closing.configured():
+                return Response.text("404 Not Found", "历史日结后台尚未启用。")
+            try:
+                target = date.fromisoformat(self._first(query, "date")) if self._first(query, "date") else self.daily_closing.time_service().classify(self.queries._now()).platform_trade_date - timedelta(days=1)
+            except ValueError:
+                return Response.text("400 Bad Request", "请选择有效的历史交易日。")
+            content = render_closing(self.daily_closing.view(target), csrf_token=session.csrf_token,
+                can_maintain=self.container.authorization.allows(session.principal, Capability.SYSTEM_ADMIN),
+                receipt=self._control_message(query, "receipt", session.principal.subject))
+        elif path == "/management/supply":
+            if self.daily_supply is None:
+                return Response.text("404 Not Found", "供给管理尚未启用。")
+            groups = self.daily_supply.groups()
+            if not groups:
+                return Response.text("409 Conflict", "请先维护商品的品种、等级与单位。")
+            try:
+                fact_date = date.fromisoformat(self._first(query, "date")) if self._first(query, "date") else self.daily_supply.trade_date()
+                group = self._supply_group(self._first(query, "group")) if self._first(query, "group") else groups[0]
+                if group not in groups:
+                    raise ValueError("请选择当前商品资料中的品种、等级与单位。")
+                before = int(self._first(query, "before")) if self._first(query, "before") else None
+                if before is not None and not 0 < before < 2**63:
+                    raise ValueError("历史页码无效。")
+            except (ValueError, TypeError):
+                return Response.text("400 Bad Request", "日期、商品分组或历史页码无效，请返回供给管理重新选择。")
+            content = render_supply(
+                self.daily_supply.view(fact_date=fact_date, variety=group[0], grade=group[1], unit=group[2], before_sequence=before),
+                groups=groups, csrf_token=session.csrf_token,
+                receipt=self._control_message(query, "receipt", session.principal.subject),
+            )
         elif path == "/management":
             subject = session.principal.subject
             task_preview_token = self._first(query, "task_preview")
@@ -826,6 +900,10 @@ class OperationsWebApplication:
                         subject=session.principal.subject,
                         can_handle=self.container.authorization.allows(session.principal, Capability.HANDLE_REVIEW),
                         error=error if isinstance(error, str) else '')
+        if path == "/management" and self.daily_supply is not None:
+            content = '<section class="panel"><a href="/management/supply">供给与结余：录入、修订与经营参考</a></section>' + content
+            if self.daily_closing.configured():
+                content = '<section class="panel"><a href="/management/closing">历史日结：状态、冻结明细与管理员维护</a></section>' + content
         drawer = render_notification_drawer(self.queries.notification_drawer())
         body = render_template(
             "page.html",
@@ -981,6 +1059,65 @@ class OperationsWebApplication:
             "",
             headers=[("Location", location), ("Cache-Control", "no-store")],
         )
+
+    def _closing_maintenance(self, environ):
+        session, form, denied = self._management_write_context(environ,
+            route="/management/closing/maintenance", capability=Capability.SYSTEM_ADMIN)
+        if denied is not None:
+            return denied
+        if self.daily_closing is None:
+            return Response.text("404 Not Found", "历史日结尚未启用。")
+        try:
+            target = date.fromisoformat(self._first(form, "date"))
+            run = self.daily_closing.request_maintenance(session.principal, authorization=self.container.authorization,
+                target=target, reason=self._first(form, "reason"), idempotency_key=self._first(form, "idempotency_key"),
+                expected_source=self._first(form, "expected_source"), now=self.queries._now())
+        except ValueError as exc:
+            return Response.text("400 Bad Request", str(exc) + " 请返回原表单核对；冲突时刷新。")
+        except Exception:
+            LOGGER.exception("Closing maintenance handoff uncertain")
+            return Response.text("503 Service Unavailable", "暂时无法确认交接结果。请返回原表单，用相同提交编号重试。")
+        token = self.control_store.put(session.principal.subject, "已持久交接后台采集 " + run.run_id)
+        return Response.text("303 See Other", "", headers=[("Location", "/management/closing?date=" + target.isoformat() + "&receipt=" + quote(token, safe="")), ("Cache-Control", "no-store")])
+
+    @staticmethod
+    def _supply_group(raw):
+        value = json.loads(raw)
+        if not isinstance(value, list) or len(value) != 3 or not all(isinstance(item, str) and item for item in value):
+            raise ValueError("商品分组无效。")
+        return tuple(normalize_mapping_text(item) for item in value)
+
+    def _supply_revision(self, environ) -> Response:
+        session, form, denied = self._management_write_context(
+            environ, route="/management/supply/revisions", capability=Capability.MANAGE_BUSINESS,
+        )
+        if denied is not None:
+            return denied
+        if self.daily_supply is None:
+            return Response.text("404 Not Found", "供给管理尚未启用。")
+        try:
+            fact_date = date.fromisoformat(self._first(form, "date"))
+            group = self._supply_group(self._first(form, "group"))
+            operation = self._first(form, "operation")
+            if operation not in {"save", "withdraw"}:
+                raise ValueError("请选择保存或撤销。")
+            quantity = None if operation == "withdraw" else int(self._first(form, "quantity"))
+            row = self.daily_supply.revise(
+                session.principal, fact_date=fact_date, variety=group[0], grade=group[1], unit=group[2],
+                stage=self._first(form, "stage"), quantity=quantity,
+                expected_previous_id=self._first(form, "expected_previous_id"),
+                reason=self._first(form, "reason"), idempotency_key=self._first(form, "idempotency_key"),
+                carryover_confirmed=self._first(form, "carryover_confirmed") == "true",
+            )
+        except (ValueError, TypeError) as exc:
+            return Response.text("400 Bad Request", "提交未被接受。" + str(exc) + " 请返回原页面核对，冲突时刷新最新记录。")
+        except Exception:
+            LOGGER.exception("Supply revision result uncertain")
+            return Response.text("503 Service Unavailable", "暂时无法确认保存结果。请返回原表单，用相同提交编号重试，勿重新创建修订。")
+        token = self.control_store.put(session.principal.subject, "已保存修订 " + row["revision_id"])
+        return Response.text("303 See Other", "", headers=[
+            ("Location", supply_url(fact_date, group, receipt=token)), ("Cache-Control", "no-store"),
+        ])
 
     def _master_data_product_write(self, environ) -> Response:
         session, form, denied = self._management_write_context(
@@ -1209,6 +1346,7 @@ class OperationsWebApplication:
                 self._many(form, "task_ids"),
                 self._first(form, "confirmation_digest"),
                 self._first(form, "idempotency_key"),
+                observation_confirmed=self._first(form, "observation_confirmed") == "yes",
             )
         except ExecutionAuthorizationError as exc:
             return self._control_error_redirect(
@@ -1301,6 +1439,8 @@ class OperationsWebApplication:
         interval_raw = self._first(form, "interval_minutes").strip()
         offset_raw = self._first(form, "offset_minutes").strip()
         try:
+            if self._first(form, "job_id") in {RECOVERY_JOB_ID, ORDER_JOB_ID}:
+                raise AutomationConfigurationError("只读恢复使用专用调度，不能改为定时销售扫描。")
             job = self.automation_configuration.configure_job(
                 session.principal,
                 job_id=self._first(form, "job_id"),
@@ -1365,6 +1505,39 @@ class OperationsWebApplication:
             session.principal.subject,
             f"{scope}库存预警已保存：阈值 {policy.threshold_qty} 扎",
         )
+        return self._management_redirect("automation_receipt", token)
+
+    def _current_sales_recovery_request(self, environ) -> Response:
+        session, form, denied = self._management_write_context(
+            environ, route="/management/automation/current-sales-recovery",
+            capability=Capability.MANAGE_BUSINESS,
+        )
+        if denied is not None:
+            return denied
+        assert session is not None and session.principal is not None
+        if self.current_sales_recovery is None:
+            return Response.text("404 Not Found", "当前销售恢复入口尚未启用。")
+        try:
+            result = self.current_sales_recovery.request(
+                now=self.queries._now(),
+                retry_of_run_id=self._first(form, "retry_of_run_id") or None,
+                expected_trade_date=date.fromisoformat(self._first(form, "trade_date")),
+                requested_by=session.principal.subject,
+            )
+        except ValueError:
+            return self._control_error_redirect(
+                session.principal.subject, "automation_error",
+                "页面状态或恢复配置已变化，请刷新后重新检查。",
+            )
+        except Exception:
+            return self._control_error_redirect(
+                session.principal.subject, "automation_error",
+                "未能确认恢复请求结果，请刷新状态；同一请求不会重复排队。",
+            )
+        message = "当前无需新恢复，请查看质量与新鲜度。"
+        if result is not None:
+            message = "只读恢复已排队，等待后台采集。" if result[1] else "相同恢复已记录，未重复创建。"
+        token = self.control_store.put(session.principal.subject, message)
         return self._management_redirect("automation_receipt", token)
 
     def _automation_rerun(self, environ) -> Response:
@@ -1703,8 +1876,14 @@ class OperationsWebApplication:
         )
 
 
-def create_application(container: OperationsWebContainer | None = None) -> OperationsWebApplication:
-    return OperationsWebApplication(container or build_container())
+def create_application(
+    container: OperationsWebContainer | None = None, *,
+    current_sales_expected_cadence: timedelta | None = None,
+) -> OperationsWebApplication:
+    return OperationsWebApplication(
+        container or build_container(),
+        current_sales_expected_cadence=current_sales_expected_cadence,
+    )
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:

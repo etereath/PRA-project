@@ -105,6 +105,7 @@ class OrderSnapshotItem:
     order_qty: int
     order_transaction_amount: Decimal
     raw_observation_sha256: str
+    purchase_sequence: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

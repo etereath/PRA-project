@@ -13,6 +13,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+windows-uia = [
+  "uiautomation==2.0.29; platform_system == 'Windows'",
+  "comtypes==1.4.17; platform_system == 'Windows'",
+]
 dev = [
   "build==1.5.0",
   "pytest==9.1.1",
@@ -20,6 +24,7 @@ dev = [
 ]
 
 [project.scripts]
+pra-sales-recorder = "app.uia_sales_recorder:main"
 pra = "app.cli:main"
 "pra-mvp" = "app.cli:main"
 

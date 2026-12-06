@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
+from sqlite3 import Connection
 from typing import Callable, Iterable
 from uuid import uuid4
 
@@ -121,6 +122,8 @@ class AutomationRepository:
         with closing(self.runtime_repository.connect_write()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                if job.enabled:
+                    self._check_retired_job(connection, job)
                 existing = connection.execute(
                     """
                     SELECT job_type, schedule_kind,
@@ -348,6 +351,8 @@ class AutomationRepository:
         now: datetime,
     ) -> None:
         for previous_job_id, successor in pairs:
+            if successor.enabled:
+                AutomationRepository._check_retired_job(connection, successor)
             config_json = _json_dump(successor.config)
             platform_name = str(
                 successor.config.get("platform_name") or ""
@@ -470,6 +475,24 @@ class AutomationRepository:
             ).fetchall()
         return [_row_to_job(row) for row in rows]
 
+    @staticmethod
+    def _check_retired_job(connection, job):
+        from app.services.operational_time import F3_TIME_POLICY_VERSION
+        if not connection.execute("SELECT 1 FROM operational_time_policies WHERE policy_version=?",
+                                  (F3_TIME_POLICY_VERSION,)).fetchone():
+            return
+        from app.services.current_sales_recovery import current_sales_recovery_jobs
+        from app.services.daily_closing import REVIEW_MAINTENANCE_JOB, closing_jobs
+        from app.services.uia_listing_runtime import uia_listing_jobs
+        from app.services.automation import REVIEW_TIMEOUT_MAINTENANCE
+        identities = {item.job_id: item.job_type for item in
+                      (*current_sales_recovery_jobs(enabled=True), *closing_jobs(), *uia_listing_jobs())}
+        identities[REVIEW_MAINTENANCE_JOB] = REVIEW_TIMEOUT_MAINTENANCE
+        if job.job_type in {*identities.values(), "PLATFORM_TRADE_DAY_SETTLEMENT", "SALES_PLAN_INPUT_BUILD",
+                             "DAILY_TASK_GENERATION", "PRE_CUTOFF_FULL_SCAN", "POST_CUTOFF_PULSE"}:
+            if identities.get(job.job_id) != job.job_type:
+                raise ValueError("该旧作业已在 F3 退役")
+
     def validate_job_static_identity(self, expected: AutomationJob) -> None:
         """Reject drift in immutable identity while preserving operator fields."""
 
@@ -555,7 +578,13 @@ class AutomationRepository:
         logical_run_key: str | None = None,
         event_type: str = "RUN_SCHEDULED",
         event_payload: dict[str, object] | None = None,
+        before_create: Callable[[Connection], None] | None = None,
     ) -> tuple[AutomationRun, bool]:
+        """Create once, optionally checking caller scope in the write transaction.
+
+        The guard must only read or raise; it must not commit or close the
+        connection. Existing logical requests do not rerun creation checks.
+        """
         scheduled_utc = _as_utc(scheduled_for, "scheduled_for")
         current = _as_utc(now, "now")
         logical_key = logical_run_key or _logical_run_key(
@@ -583,6 +612,11 @@ class AutomationRepository:
                     )
                     connection.commit()
                     return _row_to_run(existing), False
+                # Caller scope checks must share the insertion write transaction.
+                # Exact replay keeps its original handoff and skips creation checks.
+                self._check_retired_job(connection, job)
+                if before_create is not None:
+                    before_create(connection)
                 connection.execute(
                     """
                     INSERT INTO automation_runs(
@@ -893,7 +927,7 @@ class AutomationRepository:
             try:
                 pulse = connection.execute(
                     """
-                    SELECT runs.*, jobs.enabled AS job_enabled
+                    SELECT runs.*, jobs.enabled AS job_enabled, jobs.config_json AS job_config_json
                     FROM automation_runs AS runs
                     INNER JOIN automation_jobs AS jobs
                         ON jobs.job_id = runs.job_id
@@ -915,6 +949,7 @@ class AutomationRepository:
                     raise ValueError("Both automation runs must exist")
                 valid = (
                     str(pulse["run_status"]) == "SCHEDULED"
+                    and json.loads(pulse["job_config_json"]).get("coverage_by_full_scan", True) is not False
                     and str(target["run_status"]) == "SCHEDULED"
                     and str(pulse["job_type"]) == "ONLINE_PULSE"
                     and int(pulse["job_enabled"]) == 1
@@ -982,10 +1017,12 @@ class AutomationRepository:
         *,
         executable_job_types: Iterable[str],
         now: datetime,
+        allowed_job_ids: Iterable[str] | None = None,
     ) -> tuple[str, ...]:
         """Release candidates whose target is no longer executable."""
 
         current = _as_utc(now, "now")
+        selected = None if allowed_job_ids is None else frozenset(allowed_job_ids)
         executable = frozenset(
             value.strip()
             for value in executable_job_types
@@ -997,7 +1034,8 @@ class AutomationRepository:
             try:
                 rows = connection.execute(
                     """
-                    SELECT links.parent_run_id, links.child_run_id,
+                    SELECT links.parent_run_id, links.child_run_id, targets.job_id AS target_job_id,
+                           pulses.job_id AS pulse_job_id,
                            targets.run_status, targets.job_type,
                            jobs.enabled, jobs.schedule_kind
                     FROM automation_run_links AS links
@@ -1005,12 +1043,15 @@ class AutomationRepository:
                         ON targets.run_id = links.parent_run_id
                     INNER JOIN automation_jobs AS jobs
                         ON jobs.job_id = targets.job_id
+                    INNER JOIN automation_runs AS pulses ON pulses.run_id = links.child_run_id
                     WHERE links.relation_type = ?
                     ORDER BY links.parent_run_id, links.child_run_id
                     """,
                     (COVERAGE_CANDIDATE,),
                 ).fetchall()
                 for row in rows:
+                    if selected is not None and (row["target_job_id"] not in selected or row["pulse_job_id"] not in selected):
+                        continue
                     valid = (
                         str(row["run_status"])
                         in {"SCHEDULED", "RUNNING"}
@@ -1559,6 +1600,7 @@ class AutomationRepository:
         lease_seconds: int,
         allowed_job_types: Iterable[str],
         ui_job_types: Iterable[str],
+        allowed_job_ids: Iterable[str] | None = None,
     ) -> tuple[AutomationRunClaim | None, str]:
         """Check write blockers and claim under one SQLite write lock."""
 
@@ -1608,6 +1650,7 @@ class AutomationRepository:
                     now=current,
                     lease_seconds=lease_seconds,
                     allowed_job_types=claimable_types,
+                    allowed_job_ids=None if allowed_job_ids is None else tuple(allowed_job_ids),
                 )
                 connection.commit()
                 return claim, blocker
@@ -2283,10 +2326,12 @@ def _claim_next_connection(
     now: datetime,
     lease_seconds: int,
     allowed_job_types: tuple[str, ...],
+    allowed_job_ids: tuple[str, ...] | None = None,
 ) -> AutomationRunClaim | None:
-    if not allowed_job_types:
+    if not allowed_job_types or allowed_job_ids == ():
         return None
     placeholders = ",".join("?" for _ in allowed_job_types)
+    scope_sql = "" if allowed_job_ids is None else f"AND runs.job_id IN ({','.join('?' for _ in allowed_job_ids)})"
     child_relations = tuple(CHILD_RELATIONS.values())
     relation_placeholders = ",".join("?" for _ in child_relations)
     parent_statuses = tuple(CHILD_PARENT_CLAIM_STATUSES)
@@ -2309,6 +2354,7 @@ def _claim_next_connection(
         FROM automation_runs AS runs
         INNER JOIN automation_jobs AS jobs ON jobs.job_id = runs.job_id
         WHERE runs.job_type IN ({placeholders})
+          {scope_sql}
           AND (
               (
                   runs.run_status = 'SCHEDULED'
@@ -2369,6 +2415,7 @@ def _claim_next_connection(
         """,
         (
             *allowed_job_types,
+            *(allowed_job_ids or ()),
             _datetime_text(now),
             *child_relations,
             *parent_statuses,

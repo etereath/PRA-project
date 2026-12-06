@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import ast
+import copy
+import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 
 FLOW_PATH = Path(__file__).resolve().parents[1] / "shadowbot" / "test2" / "vertical_slice_read_price.py"
@@ -34,12 +39,23 @@ def _load_login_helpers(**overrides):
     source = FLOW_PATH.read_text(encoding="utf-8")
     tree = ast.parse(source)
     wanted = {
+        "_normalize_text",
         "_login_config_value",
         "_safe_login_markers",
+        "_mayi_login_edit_selector",
+        "_find_mayi_login_control",
+        "_prepare_mayi_employee_login",
         "_wait_for_manual_login_verification",
         "_attempt_automatic_login",
     }
-    nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
+    nodes = [
+        node for node in tree.body
+        if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+        or (
+            isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id.startswith("MAYI_LOGIN_") for target in node.targets)
+        )
+    ]
     clock = FakeClock()
     phases: list[str] = []
 
@@ -50,6 +66,7 @@ def _load_login_helpers(**overrides):
         "SliceError": SliceError,
         "TZ_SHANGHAI": timezone(timedelta(hours=8)),
         "datetime": datetime,
+        "re": re,
         "time": clock,
         "sleep": clock.sleep,
         "_now_iso": lambda: "2026-07-11T12:00:00+08:00",
@@ -129,6 +146,94 @@ def test_single_auto_login_submission_transitions_to_manual_verification_without
     assert "seller" not in repr(result)
     assert result["login"]["employee_mode_clicked"] is True
     assert result["login"]["verification_completed"] is True
+
+
+@pytest.mark.parametrize("case", ["supplier", "employee", "switch_stuck", "duplicate_submit", "role_changed"])
+def test_new_mayi_login_requires_unambiguous_employee_mode_and_form(case):
+    calls = []
+    employee = case not in {"supplier", "switch_stuck"}
+    supplier_mode = "当前登录：供应商主账号"
+    employee_mode = "当前登录：员工账号"
+
+    def choose_employee():
+        nonlocal employee
+        calls.append("tab")
+        employee = case != "switch_stuck"
+
+    def element(label, click=None):
+        return SimpleNamespace(label=label, click=click)
+
+    def find_all(node_name, *, timeout):
+        if node_name == "StaticText":
+            return [element(employee_mode if employee else supplier_mode), element("员工账号", choose_employee)]
+        if node_name == "Edit":
+            return [element("请输入登录手机号"), element("请输入登录密码")]
+        if node_name == "wx-button":
+            submit = element("登录供应商端", lambda: calls.append("submit"))
+            return [submit, element("登录供应商端")] if case == "duplicate_submit" else [submit]
+        return []
+
+    def captured_password_selector(name):
+        assert name == "登录页_密码输入框"
+        return SimpleNamespace(value={"path": [
+            {"type": "uia", "name": "Document", "selected": True},
+            {"type": "uia", "name": "Group", "selected": True},
+            {"type": "uia", "name": "Edit", "attributes": [{"name": "index", "value": 2}]},
+        ]})
+
+    def build_selector(value):
+        document, group, edit = value["path"]
+        assert document["selected"] and not group["selected"]
+        assert edit == {"type": "uia", "name": "Edit", "selected": True, "attributes": []}
+        return edit["name"]
+
+    def get_credentials():
+        assert employee
+        calls.append("credentials")
+        return SimpleNamespace(account="test-phone", password="test-password")
+
+    def native_input(element, value):
+        nonlocal employee
+        assert employee
+        calls.append(element.label)
+        if case == "role_changed" and value == "test-password":
+            employee = False
+
+    namespace = _load_login_helpers(
+        _generic_acc_node_selector=lambda node, _name: node,
+        _element_label=lambda element: [element.label],
+        _set_login_input_value=native_input,
+        package=SimpleNamespace(selector=captured_password_selector),
+        Selector=build_selector,
+        copy=copy,
+        uuid=uuid,
+    )
+    result = {}
+    args = (
+        SimpleNamespace(find_all=find_all), {}, result, 1, {},
+        SimpleNamespace(get_login_credentials=get_credentials),
+        [employee_mode if employee else supplier_mode, "登录供应商端"],
+    )
+
+    if case in {"switch_stuck", "duplicate_submit", "role_changed"}:
+        with pytest.raises(SliceError) as failure:
+            namespace["_attempt_automatic_login"](*args)
+        assert failure.value.code == "LOGIN_AUTOFILL_FAILED"
+        assert calls == {
+            "switch_stuck": ["tab"],
+            "duplicate_submit": [],
+            "role_changed": ["credentials", "请输入登录手机号", "请输入登录密码"],
+        }[case]
+        assert namespace["phases"] == []
+    else:
+        assert namespace["_attempt_automatic_login"](*args) is True
+        expected = ["credentials", "请输入登录手机号", "请输入登录密码", "submit"]
+        assert calls == (["tab", *expected] if case == "supplier" else expected)
+        assert namespace["phases"] == ["LOGIN_ACCOUNT_PASSWORD_SUBMITTED", "LOGIN_VERIFICATION_REQUIRED"]
+        assert result["login"].get("employee_mode_clicked", False) == (case == "supplier")
+        assert result["login"]["verification_completed"] is True
+    assert "test-phone" not in repr(result)
+    assert "test-password" not in repr(result)
 
 
 def test_provider_error_code_crosses_login_boundary_only_when_allowlisted():
