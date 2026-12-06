@@ -20,6 +20,12 @@ from app.services.uia_write_worker import UiaExecutionError
 
 PLATFORM = "锦成"
 ACTIONS = ("UPDATE_PRICE", "SET_ONLINE", "SET_OFFLINE", "UPDATE_EXPOSURE", "RECONCILE")
+_PRICE_DIFF_MODAL = (
+    "温馨提示",
+    "您设置的售价与市场均价差异大，请确认无误后再上架！",
+    "确认无误",
+    "重新修改",
+)
 
 
 def _one(values, code):
@@ -207,13 +213,7 @@ class JinchengWindowsWritePort:
         self.runtime_db_path = Path(runtime_db_path)
         self._rows = ()
 
-    def _document(self, *, card_confirmation=None):
-        live = self.desktop.nodes()
-        frame, descendants = self.desktop.document(live)
-        if any(n.visible and n.kind == "WindowControl" for n in live[1:]):
-            raise UiaExecutionError("JINCHENG_UNEXPECTED_WINDOW")
-        # The provider keeps hidden dialog templates in the tree. Check whether
-        # a full-page overlay actually owns the central hit before any navigation.
+    def _active_overlay(self, live, frame, descendants):
         left, top, right, bottom = frame.rect
         overlays = {
             tuple(n.control.Element.GetRuntimeId()): i
@@ -226,39 +226,78 @@ class JinchengWindowsWritePort:
             and n.rect[2] >= right
             and n.rect[3] >= bottom
         }
-        if overlays:
-            hit = self.desktop.sdk.ControlFromPoint(*map(int, frame.center))
-            frame_hosts = _ancestor_ids(frame.control, live[0].control)
-            for depth in range(64):
-                if hit is None:
-                    raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
-                runtime_id = tuple(hit.Element.GetRuntimeId())
-                if runtime_id in overlays:
-                    if card_confirmation is None:
-                        raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
-                    # Only the active modal's own text and confirm control count.
-                    index = overlays[runtime_id]
-                    modal = []
-                    for child in descendants[index + 1 :]:
-                        if child.depth <= descendants[index].depth:
-                            break
-                        if child.visible and child.kind in {"TextControl", "ButtonControl"}:
-                            modal.append(child)
-                    row, action = card_confirmation
-                    prompt = f"您确定要{action}{row.name}{row.grade.removesuffix('级')}级商品吗？"
-                    if [n.name for n in modal if n.name not in {"", "\ue7aa"}] != [prompt, "取消", "确定"]:
-                        raise UiaExecutionError("JINCHENG_MODAL_UNCONFIRMED")
-                    self._click(_one((n for n in modal if n.name == "确定"), "JINCHENG_MODAL_UNCONFIRMED"))
-                    return self._document()
-                if runtime_id == tuple(frame.control.Element.GetRuntimeId()) or (
-                    depth == 0 and runtime_id in frame_hosts
-                ):
-                    break
-                if runtime_id in frame_hosts:
-                    raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
-                hit = hit.GetParentControl()
-            else:
+        if not overlays:
+            return None
+        open_masks = [
+            i
+            for i in overlays.values()
+            if "mask-open" in str(getattr(descendants[i].control, "ClassName", "") or "").split()
+        ]
+        if len(open_masks) > 1:
+            raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
+        if len(open_masks) == 1:
+            return open_masks[0]
+        hit = self.desktop.sdk.ControlFromPoint(*map(int, frame.center))
+        frame_hosts = _ancestor_ids(frame.control, live[0].control)
+        for depth in range(64):
+            if hit is None:
                 raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
+            runtime_id = tuple(hit.Element.GetRuntimeId())
+            if runtime_id in overlays:
+                return overlays[runtime_id]
+            if runtime_id == tuple(frame.control.Element.GetRuntimeId()) or (
+                depth == 0 and runtime_id in frame_hosts
+            ):
+                return None
+            if runtime_id in frame_hosts:
+                raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
+            hit = hit.GetParentControl()
+        raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
+
+    def _wait_overlay_closed(self, *, price_diff_action=None):
+        for attempt in range(8):
+            try:
+                return self._document(price_diff_action=price_diff_action)
+            except UiaExecutionError as exc:
+                if str(exc) != "JINCHENG_MODAL_PRESENT" or attempt == 7:
+                    raise
+                self.desktop.sleep(0.25)
+        raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
+
+    def _document(self, *, card_confirmation=None, price_diff_action=None):
+        live = self.desktop.nodes()
+        frame, descendants = self.desktop.document(live)
+        if any(n.visible and n.kind == "WindowControl" for n in live[1:]):
+            raise UiaExecutionError("JINCHENG_UNEXPECTED_WINDOW")
+        # The provider keeps hidden dialog templates in the tree. Check both
+        # explicit mask-open classes and central hit-testing before acting.
+        overlay_index = self._active_overlay(live, frame, descendants)
+        if overlay_index is not None:
+            modal = []
+            for child in descendants[overlay_index + 1 :]:
+                if child.depth <= descendants[overlay_index].depth:
+                    break
+                if child.visible and child.kind in {"TextControl", "ButtonControl"}:
+                    modal.append(child)
+            modal_texts = [n.name for n in modal if n.name not in {"", "\ue7aa"}]
+            if price_diff_action in {"确认无误", "重新修改"} and tuple(modal_texts) == _PRICE_DIFF_MODAL:
+                self._click(
+                    _one((n for n in modal if n.name == price_diff_action), "JINCHENG_MODAL_UNCONFIRMED")
+                )
+                self._price_diff_clicked = True
+                return self._wait_overlay_closed()
+            if card_confirmation is not None:
+                row, action = card_confirmation
+                prompt = f"您确定要{action}{row.name}{row.grade.removesuffix('级')}级商品吗？"
+                if modal_texts != [prompt, "取消", "确定"]:
+                    raise UiaExecutionError("JINCHENG_MODAL_UNCONFIRMED")
+                self._click(_one((n for n in modal if n.name == "确定"), "JINCHENG_MODAL_UNCONFIRMED"))
+                return self._wait_overlay_closed(
+                    price_diff_action="确认无误" if action == "上架" else None
+                )
+            if price_diff_action is not None:
+                raise UiaExecutionError("JINCHENG_MODAL_UNCONFIRMED")
+            raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
         controls = [frame, *descendants]
         edit_page = any(n.kind == "TextControl" and n.name == "供货价(元)" for n in descendants)
         parents = {}
@@ -302,7 +341,7 @@ class JinchengWindowsWritePort:
         self.desktop.sleep(0.35)
 
     def _leave_edit(self):
-        controls, tree = self._document()
+        controls, tree = self._document(price_diff_action="重新修改")
         nodes = tree["nodes"]
         if any(n["name"] == "供货价(元)" for n in nodes):
             form = parse_edit_form(tree)
@@ -394,6 +433,19 @@ class JinchengWindowsWritePort:
             if parse_edit_form(tree) != staged:
                 raise UiaExecutionError("STAGED_FORM_MISMATCH")
             self._click(current[staged.confirm_node])
+            # Wait for the edit page to dismiss; if Jincheng shows its modelled
+            # price-deviation DifferencePop modal for the owner-approved price,
+            # confirm it once and wait for the save to finish.
+            diff_confirmed = False
+            for _ in range(14):
+                self._price_diff_clicked = False
+                _, post = self._document(price_diff_action=None if diff_confirmed else "确认无误")
+                if self._price_diff_clicked:
+                    diff_confirmed = True
+                if not any(n["name"] == "供货价(元)" for n in post["nodes"]):
+                    return
+                self.desktop.sleep(0.35)
+            raise UiaExecutionError("JINCHENG_SUBMIT_NOT_DISMISSED")
 
         return submit
 
@@ -407,6 +459,9 @@ class JinchengWindowsWritePort:
             controls, tree = self._document()
             self._click(controls[_card_button(tree["nodes"], row, label)])
             self._document(card_confirmation=(row, label))
+            if label == "上架":
+                self.desktop.sleep(0.4)
+                self._document(price_diff_action="确认无误")
 
         return submit
 

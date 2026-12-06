@@ -22,6 +22,17 @@ SWITCH_UNKNOWN = "XUNMENG_SWITCH_STATE_UNCONFIRMED"
 ACTIONS = {"UPDATE_PRICE", "UPDATE_EXPOSURE", "SET_OFFLINE", "SET_ONLINE", "RECONCILE"}
 
 
+def _format_modal_price(text: str) -> str:
+    try:
+        value = Decimal(str(text).strip())
+    except InvalidOperation:
+        raise UiaExecutionError("XUNMENG_PRICE_STEP_UNSUPPORTED") from None
+    if (value * 10) % 1 != 0:
+        raise UiaExecutionError("XUNMENG_PRICE_STEP_UNSUPPORTED")
+    quantized = format(value.quantize(Decimal("0.1")), "f")
+    return quantized[:-2] if quantized.endswith(".0") else quantized
+
+
 def _one(values, code):
     values = list(values)
     if len(values) != 1:
@@ -609,9 +620,10 @@ class LiveXunmengWritePort:
         if not pattern or pattern.IsReadOnly:
             raise UiaExecutionError("XUNMENG_INPUT_READ_ONLY")
         self.desktop.foreground()
-        pattern.SetValue(text)
+        write_text = _format_modal_price(text) if self._price_open else text
+        pattern.SetValue(write_text)
         if self._price_open:
-            self._price = Decimal(text)
+            self._price = Decimal(write_text)
         else:
             self._edit = replace(self._edit, inventory=int(text))
 
@@ -619,7 +631,18 @@ class LiveXunmengWritePort:
         """Stage the layer-2 supply-price modal onto the edit form without saving to server."""
         tree, index = self._confirmation("确认")
         self._click(tree, index)
-        self._wait(self._closed_price)
+
+        def confirmed(t):
+            if self._has_box(t):
+                box = _price_box(t)
+                self._overlays(t, allowed=box)
+                if "金额最小单位为角" in t.texts(t.branch(box)):
+                    raise UiaExecutionError("XUNMENG_PRICE_STEP_UNSUPPORTED")
+                return None
+            self._overlays(t)
+            return True
+
+        self._wait(confirmed)
         self._price_open = False
         if self._price is not None:
             self._edit = replace(self._edit, price=self._price)
@@ -811,7 +834,7 @@ def _reconcile(port_factory, ctx, item):
                         readback_observed_at=ctx.worker.now().isoformat())
         matched = bool(proof and proof["identity"] == row.digest
                        and (row.status, row.price, row.inventory) == _target(original, item, row)
-                       and proof["target"] == [row.status, str(row.price), row.inventory]
+                       and proof["target"] == [row.status, format(row.price, ".2f"), row.inventory]
                        and proof["switches"] == sha256_json(edit.switches) and edit.auto_state == "OFF")
     except Exception:
         evidence["error_code"] = "XUNMENG_RECONCILE_UNCONFIRMED"
@@ -841,6 +864,8 @@ def _handle_inner(action, port_factory, ctx, item):
 
     before = now()
     target = _target(action, item, row)
+    if action == "UPDATE_PRICE" and (target[1] * 10) % 1 != 0:
+        raise UiaExecutionError("XUNMENG_PRICE_STEP_UNSUPPORTED")
     _require_auto_relist_off(edit, ctx)
     if ctx.version == 5:
         gate = _one((entry for entry in ctx.request["gate_summary"]["items"]

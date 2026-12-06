@@ -125,7 +125,15 @@ def test_real_price_dialog_reindexes_and_writes_only_leaf_then_confirms_once():
         port.submit_once("确认")
     with pytest.raises(UiaExecutionError, match="XUNMENG_CONFIRM_UNCONFIRMED"):
         port.submit_once("确认")
-    assert port.desktop.writes == [("set", 550, "4.30"), ("click", 561)]
+    assert port.desktop.writes == [("set", 550, "4.3"), ("click", 561)]
+
+
+def test_xunmeng_rejects_sub_jiao_price_before_submit(tmp_path):
+    port = Replay()
+    result = execute(tmp_path, port, requests(port, "UPDATE_PRICE", target_price="4.31"))
+    assert result["status"] == "FAILED" and result["side_effect_state"] == "NOT_STARTED"
+    assert result["items"][0]["error_code"] == "XUNMENG_PRICE_STEP_UNSUPPORTED"
+    assert not any(a.startswith("提交:") for a in port.actions)
 
 
 def test_real_modal_guard_rejects_sibling_bid_and_foreign_window():
@@ -510,7 +518,7 @@ class Replay:
             self.edit[723]["rect"][0] += 2
 
 
-def requests(port, action, *, count=1):
+def requests(port, action, *, count=1, target_price="4.30"):
     batch = "BATCH-" + uuid4().hex
     products = parse_all(port.cards).rows[:count]
     mapping = {f"SKU-{i}": dict(expected_product_name=r.name, expected_grade=r.grade,
@@ -519,7 +527,7 @@ def requests(port, action, *, count=1):
     for i, row in enumerate(products):
         item = dict(source_task_id=f"TASK-XM-{i}", internal_sku=f"SKU-{i}")
         if action == "UPDATE_PRICE":
-            item.update(expected_old_price=str(row.price), target_price="4.30")
+            item.update(expected_old_price=str(row.price), target_price=target_price)
         else:
             item.update(expected_old_status=row.status, target_status={"SET_ONLINE": "online", "SET_OFFLINE": "offline"}.get(action, row.status),
                         expires_at=(datetime.now(UTC) + timedelta(minutes=10)).isoformat())

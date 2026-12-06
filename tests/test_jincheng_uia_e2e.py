@@ -679,3 +679,59 @@ def test_jincheng_all_tab_underline_tolerates_minor_width_inset():
     other_tab_line = SimpleNamespace(visible=True, kind="GroupControl", depth=19, name="", rect=(1414, 340, 1522, 345))
     assert _all_products_selected([tab, inset_line])
     assert not _all_products_selected([tab, other_tab_line])
+
+
+@pytest.mark.parametrize(("action", "expected_click", "modal_msg"), [
+    ("确认无误", "确认无误", "您设置的售价与市场均价差异大，请确认无误后再上架！"),
+    ("重新修改", "重新修改", "您设置的售价与市场均价差异大，请确认无误后再上架！"),
+    ("确认无误", None, "您的商品图片未进行更新上传，请上传最新商品图片！"),
+])
+def test_jincheng_price_diff_modal_handled_only_on_exact_match(tmp_path, action, expected_click, modal_msg):
+    nodes = []
+    clicks = []
+    open_flag = {"open": True}
+
+    def add(parent, name, kind, rect, *, cls=""):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName=cls,
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+            Click=lambda name=name, **kw: (clicks.append(name), open_flag.update(open=False)),
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    app = add(root, "AppIndex", "DocumentControl", full)
+    frame = add(app, "Page-Frame", "DocumentControl", full)
+    overlay = add(frame, "", "GroupControl", full, cls="mask mask-open")
+    add(overlay, "温馨提示", "TextControl", (100, 200, 300, 230))
+    add(overlay, modal_msg, "TextControl", (80, 240, 320, 290))
+    add(overlay, "确认无误", "TextControl", (100, 320, 180, 350))
+    add(overlay, "重新修改", "TextControl", (220, 320, 300, 350))
+
+    def live_nodes():
+        overlay.control.ClassName = "mask mask-open" if open_flag["open"] else "mask mask-close"
+        return nodes
+
+    desktop = SimpleNamespace(
+        window=root.control,
+        nodes=live_nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: frame.control),
+    )
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    if expected_click is None:
+        with pytest.raises(UiaExecutionError, match="JINCHENG_MODAL_UNCONFIRMED"):
+            port._document(price_diff_action=action)
+        assert clicks == []
+    else:
+        port._document(price_diff_action=action)
+        assert clicks == [expected_click]
