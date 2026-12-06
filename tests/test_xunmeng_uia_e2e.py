@@ -136,6 +136,19 @@ def test_xunmeng_rejects_sub_jiao_price_before_submit(tmp_path):
     assert not any(a.startswith("提交:") for a in port.actions)
 
 
+def test_xunmeng_switches_ignore_vertical_scroll_dpi_rounding():
+    raw = nodes("product_edit")
+    before = inspect_edit(raw)
+    scrolled = deepcopy(raw)
+    # Shift vertical heights by 1px as observed under Windows DPI scrolling.
+    for node in scrolled:
+        if node.get("rect") and node["rect"][3] - node["rect"][1] >= 10:
+            node["rect"] = [node["rect"][0], node["rect"][1], node["rect"][2], node["rect"][3] - 1]
+    after = inspect_edit(scrolled)
+    assert after.switches == before.switches
+    assert after == before
+
+
 def test_real_modal_guard_rejects_sibling_bid_and_foreign_window():
     raw = nodes("supply_price_modal")
     port = fixture_port(raw)

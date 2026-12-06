@@ -76,7 +76,9 @@ def _switch(tree):
         raise UiaExecutionError(SWITCH_UNKNOWN)
     if min(left_gap, right_gap) > 0.1 * height or max(left_gap, right_gap) < width * 0.3:
         raise UiaExecutionError(SWITCH_UNKNOWN)
-    return ("OFF" if a + c < x + right else "ON"), (width, height, left_gap, b-y, right_gap, bottom-d)
+    # Vertical coordinates jitter by +-1px across Windows DPI scroll offsets;
+    # horizontal track width and thumb gaps stay exact and detect any toggle.
+    return ("OFF" if a + c < x + right else "ON"), (width, left_gap, right_gap)
 
 
 def inspect_xunmeng_auto_relist_switch(nodes):
@@ -99,14 +101,14 @@ def _radio_fingerprint(tree):
     if (len(children) != 4 or any(not tree.has_class(i, "uicon-checkbox-mark") for i in children[::2])
             or [tree.texts(tree.branch(i)) for i in children[1::2]] != [["否"], ["是"]]):
         raise UiaExecutionError(SWITCH_UNKNOWN)
-    x, y, _, _ = _rect(tree.nodes[slot])
+    x, _, _, _ = _rect(tree.nodes[slot])
     result = []
     for i in tree.branch(slot):
         node = tree.nodes[i]
-        a, b, c, d = _rect(node)
+        a, _, c, _ = _rect(node)
         result.append((node["control_type"], node["class_name"], node["name"], node.get("value"),
                        node.get("toggle_state"), node["depth"] - tree.nodes[slot]["depth"],
-                       a-x, b-y, c-x, d-y))
+                       a-x, c-x))
     return tuple(result)
 
 

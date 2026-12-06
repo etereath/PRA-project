@@ -221,6 +221,7 @@ class JinchengWindowsWritePort:
             if n.depth == frame.depth + 1
             and n.kind == "GroupControl"
             and n.visible
+            and "mask-close" not in str(getattr(n.control, "ClassName", "") or "").split()
             and n.rect[0] <= left
             and n.rect[1] <= top
             and n.rect[2] >= right
@@ -255,11 +256,16 @@ class JinchengWindowsWritePort:
         raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
 
     def _wait_overlay_closed(self, *, price_diff_action=None):
+        transient = {"JINCHENG_MODAL_PRESENT", "JINCHENG_ACTIVE_FRAME_UNCONFIRMED"}
         for attempt in range(8):
             try:
                 return self._document(price_diff_action=price_diff_action)
             except UiaExecutionError as exc:
-                if str(exc) != "JINCHENG_MODAL_PRESENT" or attempt == 7:
+                if str(exc) not in transient or attempt == 7:
+                    raise
+                self.desktop.sleep(0.25)
+            except ReadFailure as exc:
+                if exc.code not in {"ACTIVE_DOCUMENT_MISSING", "PAGE_LOADING"} or attempt == 7:
                     raise
                 self.desktop.sleep(0.25)
         raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
@@ -437,9 +443,20 @@ class JinchengWindowsWritePort:
             # price-deviation DifferencePop modal for the owner-approved price,
             # confirm it once and wait for the save to finish.
             diff_confirmed = False
-            for _ in range(14):
+            for attempt in range(16):
                 self._price_diff_clicked = False
-                _, post = self._document(price_diff_action=None if diff_confirmed else "确认无误")
+                try:
+                    _, post = self._document(price_diff_action=None if diff_confirmed else "确认无误")
+                except UiaExecutionError as exc:
+                    if str(exc) == "JINCHENG_ACTIVE_FRAME_UNCONFIRMED" and attempt < 15:
+                        self.desktop.sleep(0.35)
+                        continue
+                    raise
+                except ReadFailure as exc:
+                    if exc.code in {"ACTIVE_DOCUMENT_MISSING", "PAGE_LOADING"} and attempt < 15:
+                        self.desktop.sleep(0.35)
+                        continue
+                    raise
                 if self._price_diff_clicked:
                     diff_confirmed = True
                 if not any(n["name"] == "供货价(元)" for n in post["nodes"]):

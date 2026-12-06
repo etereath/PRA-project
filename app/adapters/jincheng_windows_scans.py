@@ -242,7 +242,8 @@ def _order_detail(tokens, group):
 class JinchengDesktop(ReadOnlyDesktop):
     def __init__(self, sdk, *, seconds, sleeper=time.sleep):
         super().__init__(sdk, WINDOWS["jincheng"], sleeper=sleeper)
-        self.deadline = time.monotonic() + seconds
+        self.seconds = float(seconds)
+        self.deadline = time.monotonic() + self.seconds
 
     def nodes(self):
         nodes = super().nodes()

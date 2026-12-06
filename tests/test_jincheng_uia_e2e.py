@@ -735,3 +735,44 @@ def test_jincheng_price_diff_modal_handled_only_on_exact_match(tmp_path, action,
     else:
         port._document(price_diff_action=action)
         assert clicks == [expected_click]
+
+
+def test_jincheng_desktop_preserves_seconds_and_ignores_mask_close(tmp_path):
+    from app.adapters.jincheng_windows_scans import JinchengDesktop
+
+    desktop = JinchengDesktop(SimpleNamespace(), seconds=75)
+    assert desktop.seconds == 75.0
+    desktop.deadline = 0.0
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    port._refresh_deadline()
+    assert desktop.deadline > 10.0
+
+    nodes = []
+
+    def add(parent, name, kind, rect, *, cls=""):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName=cls,
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    frame = add(root, "Page-Frame", "DocumentControl", full)
+    closed = add(frame, "", "GroupControl", full, cls="mask ConfirmPop-index--mask mask-close")
+    add(closed, "您确定要下架全部商品？", "TextControl", (80, 200, 320, 260))
+    mock_desktop = SimpleNamespace(
+        window=root.control,
+        nodes=lambda: nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: closed.control),
+    )
+    JinchengWindowsWritePort(mock_desktop, tmp_path / "isolated.sqlite3")._document()
