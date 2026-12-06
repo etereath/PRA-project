@@ -11,6 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.enums import TaskActionType, TaskOriginType, TaskStatus
+from app.models import Task
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services import shadowbot_commit_pipeline as price_pipeline
 from app.services import shadowbot_listing_action_pipeline as listing_pipeline
@@ -38,11 +40,48 @@ from app.services.shadowbot_queue import (
     read_checked_queue_json,
 )
 from app.services.uia_write_worker import UiaActionRegistry, UiaWriteWorker
-from tests.test_shadowbot_commit_pipeline import MAPPING_PATH, _seed_listing_status, _task
 from tests.test_shadowbot_listing_action_pipeline import _insert_set_offline_task
 from tests.test_shadowbot_listing_sync import PLATFORM, _mapping_file, _repository, _request, _result
 
+MAPPING_PATH = "shadowbot/test2/product_identity_mapping.json"
 UIA = "WINDOWS_UIA"
+
+
+def _task(task_id, sku, old_price, target_price):
+    now = datetime.now(UTC)
+    return Task(
+        task_id=task_id,
+        internal_sku=sku,
+        platform_name="蚂蚁花团供应商",
+        action_type=TaskActionType.UPDATE_PRICE,
+        priority=10,
+        task_status=TaskStatus.PENDING,
+        created_at=now,
+        origin_type=TaskOriginType.MANUAL,
+        origin_ref_id=f"test-harness:uia-worker:{task_id}",
+        expected_old_price=Decimal(old_price),
+        target_price=Decimal(target_price),
+        expires_at=now + timedelta(hours=1),
+        scope_key=sku,
+    )
+
+
+def _seed_listing_status(repository):
+    with closing(repository.connect_write()) as connection, connection:
+        connection.executemany(
+            """
+            INSERT INTO listing_status(
+                listing_status_id, platform_name, internal_sku, variety, grade,
+                current_price, platform_stock_qty, sold_qty, online_status, source,
+                updated_at, inventory_source, inventory_observed_at,
+                inventory_source_attempt_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 'online', 'test', ?, 'default', NULL, '')
+            """,
+            [
+                ("LISTING-TEST-CAP-B", "蚂蚁花团供应商", "CAPPUCCINO-B-60-Z", "卡布奇诺", "B", "46.30", "2026-07-22T00:00:00+00:00"),
+                ("LISTING-TEST-AISHA-B", "蚂蚁花团供应商", "SKU-002", "艾莎", "B", "26.30", "2026-07-22T00:00:00+00:00"),
+            ],
+        )
 
 
 def price_request(attempt, kind=None):
