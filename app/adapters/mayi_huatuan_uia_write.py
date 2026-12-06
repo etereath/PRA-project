@@ -446,26 +446,36 @@ class LiveMayiUiaWritePort:
             if exc.code != "WINDOWS_UIA_TARGET_WINDOW_UNAVAILABLE":
                 raise
         else:
-            if abandoned:
-                # Re-enter through the native capsule if a crashed writer left
-                # its edit page or a recognised Mayi dialog over the footer.
-                active = driver._active_nodes(nodes)
-                dialog = any("van-dialog" in n.control.ClassName.split() for n in active)
-                if dialog:
-                    driver._activate()
-                    view = self.snapshot()
-                    body = view.children(_one(view.dialogs))
-                    labels = [view.name(i) for i in view.text_nodes(body)]
-                    recognised = (labels[:1] in (["修改价格"], ["修改库存"]) and
-                                  {"当前商品:", "当前等级:"}.issubset(labels))
-                    recognised |= (len(labels) == 4 and labels[0] == "提示" and
-                                   bool(re.fullmatch(r"您确定[上下]架【[ABCDEO]级 [^【】]+】吗？", labels[1])))
-                    _require(recognised and labels[-2:] == ["取消", "确认"], "MAYI_UNEXPECTED_DIALOG")
-                if dialog or (any(n.name == "编辑商品" for n in nodes) and
-                              {"供货价格", "商品库存", "选择商品"}.issubset(n.name for n in active)):
-                    driver._activate()
-                    driver._reenter_miniapp()
-                    nodes = driver._refresh()
+            # Re-enter through the native capsule if a crashed or cleanly aborted
+            # writer left a recognised Mayi write dialog or the edit form open over
+            # the footer. Any unmodeled dialog still fails with MAYI_UNEXPECTED_DIALOG.
+            active = driver._active_nodes(nodes)
+            dialog = any("van-dialog" in n.control.ClassName.split() for n in active)
+            if dialog:
+                driver._activate()
+                view = self.snapshot()
+                body = view.children(_one(view.dialogs))
+                labels = [view.name(i) for i in view.text_nodes(body)]
+                recognised = (
+                    labels[:1] in (["修改价格"], ["修改库存"])
+                    and {"当前商品:", "当前等级:"}.issubset(labels)
+                )
+                recognised |= (
+                    len(labels) == 4
+                    and labels[0] == "提示"
+                    and bool(re.fullmatch(r"您确定[上下]架【[ABCDEO]级 [^【】]+】吗？", labels[1]))
+                )
+                _require(recognised and labels[-2:] == ["取消", "确认"], "MAYI_UNEXPECTED_DIALOG")
+            on_edit_page = (
+                any(n.name == "编辑商品" for n in nodes)
+                and {"供货价格", "商品库存", "选择商品"}.issubset(n.name for n in active)
+            )
+            if dialog or on_edit_page:
+                driver._activate()
+                driver._reenter_miniapp()
+                nodes = driver._refresh()
+            elif abandoned:
+                driver._activate()
             self._no_popup(nodes)
         driver.open_home_read_only()
         _require(self.check_home_ready(), "MAYI_HOME_UNCONFIRMED")

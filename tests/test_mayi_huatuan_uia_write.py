@@ -473,7 +473,8 @@ def test_dual_detail_second_dialog_failure_marks_detail_unknown_and_never_opens_
     assert "上架" not in replay.events
 
 
-def test_abandoned_live_port_refuses_unknown_dialog_before_reentry():
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_live_port_refuses_unknown_dialog_before_reentry(abandoned):
     from unittest.mock import Mock
 
     records = nodes("offline_confirm_modal")
@@ -485,9 +486,30 @@ def test_abandoned_live_port_refuses_unknown_dialog_before_reentry():
     ]
     port.snapshot = lambda: Tree(records)
     with pytest.raises(UiaExecutionError, match="MAYI_UNEXPECTED_DIALOG"):
-        port.prepare_home(abandoned=True)
+        port.prepare_home(abandoned=abandoned)
     port.driver._reenter_miniapp.assert_not_called()
     port.driver.open_home_read_only.assert_not_called()
+
+
+@pytest.mark.parametrize("fixture", ["waiting_edit_modal", "waiting_price_modal"])
+def test_live_port_resets_recognised_leftover_screen_even_when_not_abandoned(fixture):
+    from unittest.mock import Mock
+
+    records = nodes(fixture)
+    clean = [SimpleNamespace(name="今日供应", visible=True, kind="TextControl", control=SimpleNamespace(ClassName=""))]
+    leftover = [
+        SimpleNamespace(name=n["name"], visible=True, kind=n["control_type"], control=SimpleNamespace(ClassName=n["class_name"]))
+        for n in records
+    ]
+    port = object.__new__(LiveMayiUiaWritePort)
+    port.driver = Mock()
+    port.driver._refresh.side_effect = [leftover, clean]
+    port.driver._active_nodes.side_effect = lambda ns: ns
+    port.snapshot = lambda: Tree(records)
+    port.check_home_ready = lambda: True
+    port.prepare_home(abandoned=False)
+    port.driver._reenter_miniapp.assert_called_once()
+    port.driver.open_home_read_only.assert_called_once()
 
 
 def test_live_port_guard_and_reveal_settle_ignore_non_semantic_jitter():
