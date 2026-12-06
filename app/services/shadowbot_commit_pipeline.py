@@ -136,10 +136,10 @@ def build_task_commit_manifest(
             selected_task_ids=ids,
             platform_name=platform_name,
         )
-    RuntimeMasterDataProvider(
+    mapping_path = RuntimeMasterDataProvider(
         repository,
         configured_account_id=os.environ.get("PRA_ACCOUNT_ID", ""),
-    ).ensure_shadowbot_locator(mapping_path)
+    ).ensure_shadowbot_locator(mapping_path, platform_name=platform_name)
     mapping = load_identity_mapping(mapping_path, expected_platform_name=platform_name)
     manifest = build_commit_manifest(
         batch_id=batch_id,
@@ -160,7 +160,8 @@ def publish_task_commit_batch(
     applet_uri: str,
     confirmation_text: str = "",
     confirmed_by: str = "",
-    window_title: str = "蚂蚁花团供应商",
+    window_title: str | None = None,
+    executor_kind: str | None = None,
     capture_evidence: bool = False,
     fault_injection: str = "",
     authorization_batch_id: str = "",
@@ -177,7 +178,8 @@ def publish_task_commit_batch(
         applet_uri=applet_uri,
         confirmation_text=confirmation_text,
         confirmed_by=confirmed_by,
-        window_title=window_title,
+        window_title=window_title or manifest["platform_name"],
+        **({"executor_kind": executor_kind} if executor_kind is not None else {}),
         capture_evidence=capture_evidence,
         fault_injection=fault_injection,
     )
@@ -200,6 +202,7 @@ def publish_task_commit_batch(
             if (digest_json(envelope) != authorization['envelope_sha256']
                     or envelope['manifest']['manifest_sha256'] != request['manifest_sha256']
                     or envelope['context']['execution_profile'] != execution_profile
+                    or envelope['context'].get('executor_kind') != executor_kind
                     or envelope['context']['applet_uri_sha256'] != digest_json(applet_uri)
                     or sorted(envelope['task_ids']) != sorted(i['source_task_id'] for i in request['items'])):
                 raise ValidationError('Durable authorization does not match publication')

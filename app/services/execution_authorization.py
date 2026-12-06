@@ -16,6 +16,7 @@ from uuid import uuid4
 from app.automation_ui_channel import has_active_automation_ui_run
 from app.enums import ProductMappingStatus, TaskActionType, TaskStatus
 from app.exceptions import ValidationError
+from app.shadowbot_contract_primitives import normalize_executor_kind
 from app.operations_web.auth import (
     AuthorizationBackend,
     Capability,
@@ -48,6 +49,11 @@ AUTHORIZATION_TTL = timedelta(minutes=10)
 NO_WRITE_RESOLUTION_MAX_AGE = timedelta(minutes=30)
 MAX_PREPARATIONS = 512
 CONTRACT_VERSION = "task13.7-s2-execution-authorization-2.0"
+
+
+def executor_kind_from_environment(environ) -> str | None:
+    value = environ.get("PRA_EXECUTOR_KIND", "").strip()
+    return normalize_executor_kind(value) if value else None
 
 
 class ExecutionAuthorizationError(ValidationError):
@@ -116,6 +122,7 @@ class ExecutionAuthorizationApplicationService:
         queue_root: Path,
         applet_uri: str,
         execution_profile: str,
+        executor_kind: str | None = None,
         configured_account_id: str = "",
         master_data_provider: RuntimeMasterDataProvider | None = None,
         current_sales_expected_cadence: timedelta | None = None,
@@ -144,6 +151,7 @@ class ExecutionAuthorizationApplicationService:
         self.queue_root = Path(queue_root)
         self.applet_uri = str(applet_uri or "").strip()
         self.execution_profile = profile
+        self.executor_kind = normalize_executor_kind(executor_kind) if executor_kind is not None else None
         self.clock = clock or utc_now
         if (
             current_sales_expected_cadence is not None
@@ -391,11 +399,14 @@ class ExecutionAuthorizationApplicationService:
                     raise ExecutionAuthorizationConflict(
                         "执行门禁在确认前发生变化，请重新预览。"
                     )
-            if not self.applet_uri:
+                if (self.executor_kind == "WINDOWS_UIA"
+                        and latest_payload["manifest"]["manifest_sha256"] != stored.payload["manifest"]["manifest_sha256"]):
+                    raise ExecutionAuthorizationConflict("商品定位或执行条件在确认前发生变化。")
+            if self.executor_kind != "WINDOWS_UIA" and not self.applet_uri:
                 raise ExecutionAuthorizationError(
                     "未配置 SHADOWBOT_APPLET_URI，已阻止投递。"
                 )
-            if action_type is TaskActionType.UPDATE_PRICE:
+            if action_type is TaskActionType.UPDATE_PRICE or self.executor_kind == "WINDOWS_UIA":
                 envelope = {
                     'version': 2,
                     'capability': Capability.SUBMIT_EXECUTION.value,
@@ -410,7 +421,10 @@ class ExecutionAuthorizationApplicationService:
                         facts,
                         public.expires_at,
                     ),
-                    'manifest': latest_payload,
+                    'manifest': latest_payload if action_type is TaskActionType.UPDATE_PRICE else latest_payload['manifest'],
+                    **({'action_type': action_type.value,
+                        'proposal': {k: v for k, v in latest_payload.items() if k != 'manifest'}}
+                       if action_type is not TaskActionType.UPDATE_PRICE else {}),
                     'context': self.continuation_context(),
                     'observation_guard': stored.observation_guard,
                 }
@@ -451,6 +465,7 @@ class ExecutionAuthorizationApplicationService:
             request, start = self.v5_publish(
                 self.runtime, runner, proposal=latest_payload, applet_uri=self.applet_uri,
                 confirmation_text=confirmation_text, confirmed_by=confirmed_by,
+                **({"executor_kind": self.executor_kind} if self.executor_kind is not None else {}),
             )
         except Exception:
             with self._lock:
@@ -576,6 +591,7 @@ class ExecutionAuthorizationApplicationService:
             'execution_profile': self.execution_profile,
             'queue_root': str(self.queue_root.resolve()),
             'applet_uri_sha256': digest_json(self.applet_uri),
+            **({'executor_kind': self.executor_kind} if self.executor_kind is not None else {}),
         }
 
     def _observation_guard(self, facts, current: datetime) -> dict[str, str]:
@@ -606,6 +622,10 @@ class ExecutionAuthorizationApplicationService:
                 for item in facts["items"]
             )
         )
+        if facts["action_type"] == TaskActionType.UPDATE_EXPOSURE.value:
+            reducing = all(item["expected_old_inventory"] is not None
+                           and item["target_inventory"] <= item["expected_old_inventory"]
+                           for item in facts["items"])
         if health.level not in {"S0", "S1", "S2", "S3", "S4"}:
             raise ExecutionAuthorizationConflict("当前观察健康不可用，请重新读取。")
         if health.level == "S4" and not reducing:
@@ -693,10 +713,7 @@ class ExecutionAuthorizationApplicationService:
         allow_already_applied: bool = False,
     ) -> dict[str, object]:
         try:
-            master_data_snapshot = self.master_data.snapshot()
-            self.master_data.ensure_shadowbot_locator(
-                self.shadowbot_identity_mapping
-            )
+            master_data_snapshot = self.master_data.execution_snapshot()
         except (OSError, UnicodeError, ValueError, ValidationError) as exc:
             raise ExecutionAuthorizationConflict(
                 "商品或平台对应关系暂不可用，请重新预览。"
@@ -704,15 +721,6 @@ class ExecutionAuthorizationApplicationService:
         products = master_data_snapshot.products
         product_by_sku = {product.internal_sku.upper(): product for product in products}
         mappings = master_data_snapshot.mappings
-        shadowbot_mapping_bytes = self.shadowbot_identity_mapping.read_bytes()
-        identity_mapping = load_identity_mapping(self.shadowbot_identity_mapping)
-        if master_data_snapshot.authority_mode == "DB_AUTHORITY":
-            _validate_locator_authority_binding(
-                self.shadowbot_identity_mapping,
-                account_id=master_data_snapshot.account_id,
-                authority_generation=master_data_snapshot.authority_generation,
-                mapping_snapshot_sha256=master_data_snapshot.mapping_snapshot_sha256,
-            )
         inventory = self.inventory
 
         with closing(self.runtime.connect_read()) as connection:
@@ -738,9 +746,27 @@ class ExecutionAuthorizationApplicationService:
                 TaskActionType.UPDATE_PRICE,
                 TaskActionType.SET_ONLINE,
                 TaskActionType.SET_OFFLINE,
+                TaskActionType.UPDATE_EXPOSURE,
             }:
                 raise ExecutionAuthorizationConflict("所选任务类型不能发送到销售平台。")
 
+            platform = next(iter(platforms))
+            if action_type is TaskActionType.UPDATE_EXPOSURE and self.executor_kind != "WINDOWS_UIA":
+                raise ExecutionAuthorizationConflict("可售量更新需要 WINDOWS_UIA 执行器。")
+            try:
+                locator = self.master_data.ensure_shadowbot_locator(
+                    self.shadowbot_identity_mapping, platform_name=platform,
+                )
+                shadowbot_mapping_bytes = locator.read_bytes()
+                identity_mapping = load_identity_mapping(locator, expected_platform_name=platform)
+                if master_data_snapshot.authority_mode == "DB_AUTHORITY":
+                    _validate_locator_authority_binding(
+                        locator, account_id=master_data_snapshot.account_id,
+                        authority_generation=master_data_snapshot.authority_generation,
+                        mapping_snapshot_sha256=master_data_snapshot.mapping_snapshot_sha256,
+                    )
+            except (OSError, ValueError, ValidationError) as exc:
+                raise ExecutionAuthorizationConflict("商品或平台对应关系暂不可用，请重新预览。") from exc
             item_facts: list[dict[str, object]] = []
             for task_id in task_ids:
                 row = rows_by_id[task_id]
@@ -824,6 +850,17 @@ class ExecutionAuthorizationApplicationService:
                 )
                 if listing is None:
                     raise ExecutionAuthorizationConflict(f"缺少商品 {sku} 的最新平台状态。")
+                if listing.internal_sku and listing.internal_sku.upper() != sku:
+                    raise ExecutionAuthorizationConflict("平台商品状态与任务 SKU 不一致。")
+                if action_type is TaskActionType.UPDATE_EXPOSURE and (
+                    type(row["target_inventory"]) is not int or row["target_inventory"] < 0
+                ):
+                    raise ExecutionAuthorizationConflict("目标可售量必须是非负整数。")
+                if self.executor_kind == "WINDOWS_UIA" and action_type is not TaskActionType.UPDATE_PRICE:
+                    observed_at = (listing.inventory_observed_at if action_type is TaskActionType.UPDATE_EXPOSURE
+                                   else listing.online_status_observed_at or listing.inventory_observed_at)
+                    if observed_at is None or not timedelta(0) <= current - _aware_utc(observed_at) <= NO_WRITE_RESOLUTION_MAX_AGE:
+                        raise ExecutionAuthorizationConflict("平台商品观察已过期，请先重新读取。")
                 expected_old = _optional_decimal(row["expected_old_price"])
                 if action_type is TaskActionType.UPDATE_PRICE:
                     if expected_old is None:
@@ -880,6 +917,8 @@ class ExecutionAuthorizationApplicationService:
                         "expected_old_price": _decimal_text(expected_old),
                         "target_price": _decimal_text(target_price),
                         "target_inventory": row["target_inventory"],
+                        **({"expected_old_inventory": listing.platform_stock_qty}
+                           if action_type is TaskActionType.UPDATE_EXPOSURE else {}),
                         "target_status": str(row["target_status"] or ""),
                         "base_cost": _decimal_text(product.base_cost),
                         "real_inventory": balance.current_qty if balance else None,
@@ -895,7 +934,7 @@ class ExecutionAuthorizationApplicationService:
                     }
                 )
 
-        if self.shadowbot_identity_mapping.read_bytes() != shadowbot_mapping_bytes:
+        if locator.read_bytes() != shadowbot_mapping_bytes:
             raise ExecutionAuthorizationConflict("影刀执行端的商品资料刚刚发生变化，请重新预览。")
         return {
             "action_type": action_type.value,
@@ -1331,6 +1370,8 @@ def _authorization_identity(facts, expires_at: datetime) -> dict[str, object]:
                 "expected_old_price": str(item["expected_old_price"] or ""),
                 "target_price": str(item["target_price"] or ""),
                 "target_inventory": item["target_inventory"],
+                **({"expected_old_inventory": item["expected_old_inventory"]}
+                   if action_type == TaskActionType.UPDATE_EXPOSURE.value else {}),
                 "target_status": str(item["target_status"] or ""),
                 "task_expires_at": str(item["task_expires_at"] or ""),
             }

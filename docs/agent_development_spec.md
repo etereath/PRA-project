@@ -56,7 +56,7 @@ Windows 桌面焦点、键鼠与微信小程序宿主（`WeChatAppEx`）是单�
 
 ### 2.3 纯 UIA 写执行器契约（D1 方案 A + D2/D3 副作用红线）
 1. **分派与队列边界（D1 方案 A）**：
-   - 新建单一纯 Windows UIA 写 Worker，直接替代影刀 Worker 消费既有持久化文件队列协议（`inbox/*.ready.json → working/*.phase.json → results/*.result.json → Importer / Watchdog / 围栏`），`TaskExecutionCoordinator` 保持不变；
+   - 新建单一纯 Windows UIA 写 Worker，直接替代影刀 Worker 消费既有持久化文件队列协议（`inbox/*.ready.json → working/*.phase.json → results/*.result.json → Importer / Watchdog / 围栏`），`TaskExecutionCoordinator` 仅透传 `executor_kind` 并统一跟踪 v4/v5 持久交接（不承载具体平台执行分派）；
    - `(platform_name, action_type)` 执行器注册表置于该 Worker 内部，**按 `(platform_name, action_type)` 显式启用白名单管理（未通过实机验收的平台/动作默认禁用）**；
    - 请求 JSON 增加**可选向后兼容字段 `executor_kind`**（`"WINDOWS_UIA"` | `"SHADOWBOT"`；缺省等价 `"SHADOWBOT"` 且不改变缺省时的 `instruction_hash`，确保 Core CI 全部历史哈希证据 100% 兼容）；UIA Worker 严格只认领 `executor_kind == "WINDOWS_UIA"` 的请求，并与冷备影刀抢同一把队列停止锁实现互斥（已冻结的本机影刀冷备代码不改造，负责人如手动切回冷备前仅按 SOP 确认 `inbox/` 排空与零写锁）。
 2. **明确“提交点”与五步安全闭环**：

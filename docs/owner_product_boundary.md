@@ -76,7 +76,7 @@ PRA 是面向约 **10 人规模家庭农场**（实际使用系统的管理者 *
 
 | 编号 | 议题 | 正式裁决 |
 |---|---|---|
-| **D1** | UIA 写执行分派方式 | **方案 A**：新建单一纯 UIA 写 Worker 直接替换影刀 Worker，沿用现有文件队列协议（`inbox → working/phase → results → Importer/Watchdog/围栏`），`(platform_name, action_type)` 分派表置于 Worker 内部，`TaskExecutionCoordinator` 不改。请求新增**可选向后兼容** `executor_kind` 字段（缺省等价 `"SHADOWBOT"` 且不改旧哈希，UIA 写请求显式为 `"WINDOWS_UIA"`） |
+| **D1** | UIA 写执行分派方式 | **方案 A**：新建单一纯 UIA 写 Worker 直接替换影刀 Worker，沿用现有文件队列协议（`inbox → working/phase → results → Importer/Watchdog/围栏`），`(platform_name, action_type)` 分派表置于 Worker 内部；`TaskExecutionCoordinator` 仅透传 `executor_kind` 并统一跟踪 v4/v5 持久交接（Schema v21），不承载具体平台执行分派。请求新增**可选向后兼容** `executor_kind` 字段（缺省等价 `"SHADOWBOT"` 且不改旧哈希，UIA 写请求显式为 `"WINDOWS_UIA"`） |
 | **D2** | 锦成 / 寻梦改价字段 | 固定只改**供货价**（由平台能力配置锁定，不新增可选价格维度） |
 | **D3** | 寻梦“补货自动上架”处理 | 平台开关保持关闭，PRA 从不拨动；若检测到开启则零写拒绝并通知人工关闭。补货回读成功且仍为下架后，走**Web 端人工发起普通 `SET_ONLINE` 任务并二次确认**（不复活已退役的自动 `task_generation` 作业，不新增依赖表） |
 | **D4** | 锦成 / 寻梦历史日结 | P1 期间**只导入观察、不扣实物库存**，Web 库存余额显式标注不含非蚂蚁销量；P2 冻结前由负责人签字决定接入多平台扣减合同或书面接受仅扣蚂蚁 + 手工盘点校准 |

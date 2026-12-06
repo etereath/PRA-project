@@ -34,14 +34,16 @@ from app.services.product_mapping import (
     normalize_mapping_text,
 )
 from app.services.runtime_master_data import RuntimeMasterDataProvider
+from app.shadowbot_listing_contract import canonical_nonnegative_inventory
 from app.utils import utc_now
 
 
 SET_PRICE = "SET_PRICE"
 CHANGE_PRICE = "CHANGE_PRICE"
 SET_OFFLINE = "SET_OFFLINE"
+UPDATE_EXPOSURE = "UPDATE_EXPOSURE"
 SET_ONLINE = "SET_ONLINE"
-MANUAL_ACTIONS = frozenset({SET_PRICE, CHANGE_PRICE, SET_OFFLINE, SET_ONLINE})
+MANUAL_ACTIONS = frozenset({SET_PRICE, CHANGE_PRICE, SET_OFFLINE, SET_ONLINE, UPDATE_EXPOSURE})
 LISTING_STATUS_FACT_MAX_AGE = timedelta(minutes=30)
 TASK_LIFETIME = timedelta(minutes=30)
 MAX_MANUAL_TASK_ITEMS = 50
@@ -486,6 +488,8 @@ class ManualTaskApplicationService:
                 target_price = request.price_value
             elif request.price_value is not None:
                 target_price = current_price + request.price_value
+        elif request.action == UPDATE_EXPOSURE:
+            target_inventory = request.target_inventory
         elif request.action == SET_OFFLINE:
             if current_status != "online":
                 blockers.append("下架只允许当前上架中的商品。")
@@ -639,7 +643,7 @@ class ManualTaskApplicationService:
 
     def _load_master_data_snapshot(self):
         try:
-            return self.master_data.snapshot()
+            return self.master_data.execution_snapshot()
         except (OSError, UnicodeError, ValueError, ValidationError) as exc:
             raise ManualTaskError("商品或平台对应关系暂不可用，请稍后重试。") from exc
 
@@ -688,10 +692,15 @@ def _normalize_request(
         if action == CHANGE_PRICE and price_value == 0:
             raise ManualTaskError("加/降价数值不能为 0。")
     elif price_value is not None:
-        raise ManualTaskError("下架任务不能携带价格。")
+        raise ManualTaskError("该动作不能携带价格。")
 
     target_inventory = request.target_inventory
-    if action == SET_ONLINE:
+    if action == UPDATE_EXPOSURE:
+        try:
+            target_inventory = canonical_nonnegative_inventory(target_inventory)
+        except ValueError as exc:
+            raise ManualTaskError("平台目标可售量必须是非负整数。") from exc
+    elif action == SET_ONLINE:
         if isinstance(target_inventory, bool):
             raise ManualTaskError("平台目标可售量必须是非负整数。")
         try:
@@ -701,7 +710,7 @@ def _normalize_request(
         if target_inventory < 0:
             raise ManualTaskError("平台目标可售量必须是非负整数。")
     elif target_inventory is not None:
-        raise ManualTaskError("只有上架任务可以携带平台目标可售量。")
+        raise ManualTaskError("只有上架或可售量更新任务可以携带平台目标可售量。")
 
     return ManualTaskRequest(
         varieties=varieties,
@@ -747,6 +756,8 @@ def _mapping_records_for_product(
 
 
 def _task_action_type(action: str) -> TaskActionType:
+    if action == UPDATE_EXPOSURE:
+        return TaskActionType.UPDATE_EXPOSURE
     if action in {SET_PRICE, CHANGE_PRICE}:
         return TaskActionType.UPDATE_PRICE
     if action == SET_ONLINE:

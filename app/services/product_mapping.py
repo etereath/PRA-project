@@ -119,7 +119,7 @@ class CompiledProductMappings:
         matches = tuple(
             record
             for record in self.records
-            if (
+            if record.identity_key[0] == identity_key[0] and (
                 record.platform_product_identity_digest == product_identity_digest
                 if product_identity_digest
                 else record.identity_key == identity_key

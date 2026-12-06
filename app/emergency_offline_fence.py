@@ -21,7 +21,7 @@ EMERGENCY_HUMAN_PREEMPTED_TASK_MESSAGE = (
 EMERGENCY_FINAL_CLICK_FENCE_EVENT_KEY_PREFIX = "emergency-final-click-fence:"
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,127}")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
-_WRITABLE_ACTIONS = frozenset({"update_price", "set_online", "set_offline"})
+_WRITABLE_ACTIONS = frozenset({"update_price", "set_online", "set_offline", "update_exposure"})
 _UI_AUTOMATION_JOB_TYPES = (
     "FULL_MARKET_SCAN",
     "LISTING_STATUS_SCAN",
@@ -70,7 +70,10 @@ def review_block_reasons(
         if not normalized or not normalized.issubset(_WRITABLE_ACTIONS):
             reasons.append("REVIEW_BLOCKED_ACTIONS_INVALID")
             continue
-        if action in normalized:
+        # Older reviews can fence every write using the three pre-v21 action names.
+        if action in normalized or (
+            action == "update_exposure" and normalized == _WRITABLE_ACTIONS - {"update_exposure"}
+        ):
             reason_code = str(review.get("reason_code") or "").strip().upper()
             reasons.append(reason_code or "LISTING_ANOMALY_REVIEW_OPEN")
     return reasons

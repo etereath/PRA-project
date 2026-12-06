@@ -720,7 +720,7 @@ SCHEMA_V13_REGISTRY_SQL = """
 CREATE TABLE IF NOT EXISTS shadowbot_batch_registry (
     batch_id TEXT PRIMARY KEY,
     batch_type TEXT NOT NULL CHECK (batch_type IN (
-        'update_price', 'set_online', 'set_offline', 'sync_status'
+        'update_price', 'set_online', 'set_offline', 'update_exposure', 'sync_status'
     )),
     contract_version INTEGER NOT NULL CHECK (contract_version IN (4, 5)),
     platform_name TEXT NOT NULL,
@@ -728,12 +728,7 @@ CREATE TABLE IF NOT EXISTS shadowbot_batch_registry (
 )
 """
 
-SCHEMA_V13_SQL = [
-    """
-    CREATE INDEX IF NOT EXISTS ix_shadowbot_batch_registry_type
-    ON shadowbot_batch_registry(batch_type, created_at)
-    """,
-    """
+LISTING_ACTION_BATCH_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS shadowbot_listing_action_batches (
         batch_id TEXT PRIMARY KEY,
         contract_version INTEGER NOT NULL CHECK (contract_version = 5),
@@ -741,7 +736,7 @@ SCHEMA_V13_SQL = [
             execution_profile IN ('development', 'production')
         ),
         action_type TEXT NOT NULL CHECK (
-            action_type IN ('set_online', 'set_offline', 'sync_status')
+            action_type IN ('set_online', 'set_offline', 'update_exposure', 'sync_status')
         ),
         platform_name TEXT NOT NULL,
         manifest_sha256 TEXT NOT NULL,
@@ -768,7 +763,14 @@ SCHEMA_V13_SQL = [
         updated_at TEXT NOT NULL,
         FOREIGN KEY(batch_id) REFERENCES shadowbot_batch_registry(batch_id)
     )
+    """
+
+SCHEMA_V13_SQL = [
+    """
+    CREATE INDEX IF NOT EXISTS ix_shadowbot_batch_registry_type
+    ON shadowbot_batch_registry(batch_type, created_at)
     """,
+    LISTING_ACTION_BATCH_TABLE_SQL,
     """
     CREATE TABLE IF NOT EXISTS shadowbot_listing_action_batch_items (
         item_id TEXT PRIMARY KEY,
@@ -2250,6 +2252,26 @@ def _backfill_shadowbot_batch_registry(
     )
 
 
+def _rebuild_v21_publication_tables(connection: sqlite3.Connection) -> None:
+    """Copy rows under the new CHECK/FK definitions in the enclosing migration."""
+    for table, definition in (
+        ("shadowbot_batch_registry", SCHEMA_V13_REGISTRY_SQL),
+        ("shadowbot_listing_action_batches", LISTING_ACTION_BATCH_TABLE_SQL),
+        ("execution_continuations", SCHEMA_V18_SQL[0]),
+    ):
+        dependents = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE tbl_name = ? "
+            "AND type IN ('index', 'trigger') AND sql IS NOT NULL", (table,),
+        ).fetchall()
+        new_table = table + "_v21_new"
+        connection.execute(definition.replace(table, new_table, 1))
+        connection.execute(f"INSERT INTO {new_table} SELECT * FROM {table}")
+        connection.execute(f"DROP TABLE {table}")
+        connection.execute(f"ALTER TABLE {new_table} RENAME TO {table}")
+        for (sql,) in dependents:
+            connection.execute(sql)
+
+
 def _migrate_shadowbot_operations_to_v13(
     connection: sqlite3.Connection,
 ) -> None:
@@ -2281,9 +2303,14 @@ def _migrate_shadowbot_operations_to_v13(
         and int(columns["expected_old_price"][3]) == 0
         and int(columns["target_price"][3]) == 0
         and "'NOT_ATTEMPTED'" in table_sql
+        and "'UPDATE_EXPOSURE'" in table_sql
     ):
         return
 
+    dependents = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE tbl_name='shadowbot_operations' "
+        "AND type IN ('trigger','index') AND sql IS NOT NULL"
+    ).fetchall()
     connection.execute("DROP TABLE IF EXISTS shadowbot_operations_v13_new")
     connection.execute(
         """
@@ -2293,7 +2320,7 @@ def _migrate_shadowbot_operations_to_v13(
             platform TEXT NOT NULL,
             product_identity_json TEXT NOT NULL DEFAULT '{}',
             action_type TEXT NOT NULL DEFAULT 'update_price' CHECK (
-                action_type IN ('update_price', 'set_online', 'set_offline')
+                action_type IN ('update_price', 'set_online', 'set_offline', 'update_exposure')
             ),
             expected_old_price TEXT,
             target_price TEXT,
@@ -2346,6 +2373,13 @@ def _migrate_shadowbot_operations_to_v13(
                     AND expected_old_status = 'online'
                     AND target_status = 'offline'
                     AND target_inventory IS NULL
+                )
+                OR (
+                    action_type = 'update_exposure'
+                    AND expected_old_price IS NULL AND target_price IS NULL
+                    AND expected_old_status IS NOT NULL AND expected_old_status IN ('online', 'offline')
+                    AND target_status IS expected_old_status
+                    AND typeof(target_inventory) = 'integer'
                 )
             ),
             FOREIGN KEY(task_id) REFERENCES tasks(task_id),
@@ -2425,6 +2459,8 @@ def _migrate_shadowbot_operations_to_v13(
     connection.execute(
         "ALTER TABLE shadowbot_operations_v13_new RENAME TO shadowbot_operations"
     )
+    for (sql,) in dependents:
+        connection.execute(sql)
 
 
 def _migrate_listing_action_batch_items_to_v13(
@@ -3320,6 +3356,15 @@ class SQLiteRuntimeRepository:
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                 "AND name = 'master_data_authority_state'"
             ).fetchone() is None
+            registry = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='shadowbot_batch_registry'"
+            ).fetchone()
+            requires_v21_migration = bool(registry and "'update_exposure'" not in registry[0]) or (
+                not requires_v18_migration and not any(
+                    row[2] == "shadowbot_batch_registry" for row in
+                    connection.execute("PRAGMA foreign_key_list(execution_continuations)")
+                )
+            )
             requires_runtime_migration = (
                 requires_v13_migration
                 or requires_v14_migration
@@ -3328,8 +3373,10 @@ class SQLiteRuntimeRepository:
                 or requires_v17_migration
                 or requires_v18_migration
                 or requires_v19_migration
+                or requires_v21_migration
             )
-            if requires_v13_migration or requires_v15_migration:
+            rebuild_tables = requires_v13_migration or requires_v15_migration or requires_v21_migration
+            if rebuild_tables:
                 connection.execute("PRAGMA foreign_keys = OFF")
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -3423,6 +3470,7 @@ class SQLiteRuntimeRepository:
                     18: "durable v4 execution authorization continuation",
                     19: "account-aware Runtime Product and Platform Mapping authority",
                     20: "append-only farm supply and carryover revisions",
+                    21: "platform exposure and shared durable publication authority",
                 }
                 for statement in SCHEMA_V6_SQL:
                     connection.execute(statement)
@@ -3532,6 +3580,8 @@ class SQLiteRuntimeRepository:
                     connection.execute(statement)
                 for statement in SCHEMA_V20_SQL:
                     connection.execute(statement)
+                if requires_v21_migration:
+                    _rebuild_v21_publication_tables(connection)
                 if "purchase_sequence" not in {
                     row[1] for row in connection.execute("PRAGMA table_info(order_observation_items)")
                 }:
@@ -3671,7 +3721,7 @@ class SQLiteRuntimeRepository:
                 connection.rollback()
                 raise
             finally:
-                if requires_v13_migration or requires_v15_migration:
+                if rebuild_tables:
                     connection.execute("PRAGMA foreign_keys = ON")
                 enabled = connection.execute("PRAGMA foreign_keys").fetchone()
                 if enabled is None or int(enabled[0]) != 1:

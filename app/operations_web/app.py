@@ -267,6 +267,7 @@ class OperationsWebApplication:
             shadowbot_identity_mapping=identity_mapping,
             queue_root=container.settings.paths.queue_root,
             applet_uri=container.settings.shadowbot_applet_uri,
+            executor_kind=container.settings.executor_kind,
             execution_profile=container.settings.environment,
             configured_account_id=container.settings.account_id,
             master_data_provider=self.master_data,

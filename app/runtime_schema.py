@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-LATEST_RUNTIME_SCHEMA_VERSION = 20
+LATEST_RUNTIME_SCHEMA_VERSION = 21
 RUNTIME_SCHEMA_VERSIONS = tuple(range(1, LATEST_RUNTIME_SCHEMA_VERSION + 1))
 
 REQUIRED_RUNTIME_TABLES = frozenset(
@@ -973,10 +973,10 @@ V13_WRITE_LOCK_STATUS_VALUES = frozenset(
     {"ACTIVE", "UNKNOWN", "REVIEW_BLOCKED", "RELEASED"}
 )
 V13_OPERATION_ACTION_VALUES = frozenset(
-    {"update_price", "set_online", "set_offline"}
+    {"update_price", "set_online", "set_offline", "update_exposure"}
 )
 V13_BATCH_TYPE_VALUES = frozenset(
-    {"update_price", "set_online", "set_offline", "sync_status"}
+    {"update_price", "set_online", "set_offline", "update_exposure", "sync_status"}
 )
 
 V5_REQUIRED_COLUMNS: Mapping[str, tuple[str, ...]] = {
@@ -1417,7 +1417,13 @@ def _check_v13_constraints(
         errors=errors,
     )
 
+    _check_exact_status_values(
+        _table_sql(connection, "shadowbot_listing_action_batches"), column="action_type",
+        expected=V13_BATCH_TYPE_VALUES - {"update_price"},
+        label="shadowbot_listing_action_batches.action_type", errors=errors,
+    )
     foreign_key_requirements = {
+        "execution_continuations": {("batch_id", "shadowbot_batch_registry", "batch_id")},
         "shadowbot_write_locks": {
             ("operation_id", "shadowbot_operations", "operation_id"),
             (

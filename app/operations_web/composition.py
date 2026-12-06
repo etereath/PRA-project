@@ -18,6 +18,7 @@ from app.operations_web.auth import (
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services.runtime import DEFAULT_RUNTIME_DB
 from app.services.current_sales_recovery import current_sales_cadence_from_environment
+from app.services.execution_authorization import executor_kind_from_environment
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +54,7 @@ class OperationsWebSettings:
     account_id: str = ""
     notification_channel: str = "feishu"
     current_sales_expected_cadence: timedelta | None = None
+    executor_kind: str | None = None
 
     @classmethod
     def from_environment(
@@ -134,6 +136,7 @@ class OperationsWebSettings:
             admin_password=source.get("RUNTIME_ADMIN_PASSWORD", ""),
             paths=paths,
             shadowbot_applet_uri=source.get("SHADOWBOT_APPLET_URI", "").strip(),
+            executor_kind=executor_kind_from_environment(source),
             platform_name=(
                 source.get("PRA_PLATFORM_NAME", "蚂蚁花团供应商").strip()
                 or "蚂蚁花团供应商"
