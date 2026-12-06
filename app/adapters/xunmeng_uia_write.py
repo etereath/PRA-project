@@ -6,11 +6,11 @@ import os
 import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import Protocol
 
-from app.adapters.uia_sales import WINDOWS
+from app.adapters.uia_sales import WINDOWS, ReadFailure
 from app.adapters.windows_uia_readonly import ReadOnlyDesktop
 from app.adapters.xunmeng_products import PLATFORM, Product, Tree, _card, parse_product_list
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
@@ -199,7 +199,7 @@ def _price_box(tree):
     indices = list(tree.branch(box))
     visible = [i for i in indices if tree.nodes[i]["visible"]]
     texts = tree.texts(visible)
-    if (not any(re.fullmatch(r"供货价（当前排名：[0-9]+）", s) for s in texts)
+    if (not any(re.fullmatch(r"供货价（当前排名：(?:[0-9]+|无)）", s) for s in texts)
             or "元/扎" not in texts or "￥" not in texts):
         raise UiaExecutionError(code)
     confirm = _one(_named(tree, "确认", "ButtonControl", visible), code)
@@ -272,22 +272,29 @@ class LiveXunmengWritePort:
         self.desktop.activate_once()
 
     def _capture(self):
-        self.desktop.foreground()
-        live = self.desktop.nodes()
-        nodes, parents = [], {}
-        for n in live:
-            control = n.control
-            pattern = control.GetValuePattern() if n.kind == "EditControl" and not control.IsPassword else None
-            toggle = control.GetTogglePattern() if hasattr(control, "GetTogglePattern") else None
-            nodes.append(dict(parent=parents.get(n.depth-1), depth=n.depth, name=n.name,
-                              class_name=control.ClassName, control_type=n.kind, visible=n.visible,
-                              rect=n.rect, is_enabled=bool(control.IsEnabled), value=pattern.Value if pattern else None,
-                              toggle_state=toggle.ToggleState if toggle else None,
-                              runtime_id=tuple(control.Element.GetRuntimeId()) if n.kind == "EditControl" else None))
-            parents[n.depth] = len(nodes)-1
-        self.desktop.foreground()
-        self._live = live
-        return Tree.supplier_window(nodes)
+        for attempt in range(3):
+            try:
+                self.desktop.foreground()
+                live = self.desktop.nodes()
+                nodes, parents = [], {}
+                for n in live:
+                    control = n.control
+                    pattern = control.GetValuePattern() if n.kind == "EditControl" and not control.IsPassword else None
+                    toggle = control.GetTogglePattern() if hasattr(control, "GetTogglePattern") else None
+                    nodes.append(dict(parent=parents.get(n.depth-1), depth=n.depth, name=n.name,
+                                      class_name=control.ClassName, control_type=n.kind, visible=n.visible,
+                                      rect=n.rect, is_enabled=bool(control.IsEnabled), value=pattern.Value if pattern else None,
+                                      toggle_state=toggle.ToggleState if toggle else None,
+                                      runtime_id=tuple(control.Element.GetRuntimeId()) if n.kind == "EditControl" else None))
+                    parents[n.depth] = len(nodes)-1
+                self.desktop.foreground()
+                self._live = live
+                return Tree.supplier_window(nodes)
+            except Exception as exc:
+                if getattr(exc, "hresult", None) not in {-2147220991, 0x80040201} or attempt == 2:
+                    raise
+                self.desktop.sleep(0.15)
+        raise UiaExecutionError("XUNMENG_TREE_UNSTABLE")
 
     @staticmethod
     def _overlays(tree, *, allowed=None):
@@ -610,7 +617,11 @@ class LiveXunmengWritePort:
             self._edit_page(tree, True)
             box = _price_box(tree)
             field = _input_index(tree, tree.branch(box), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
-            if Decimal(tree.nodes[field]["value"]) != self._price:
+            try:
+                cur_val = Decimal(str(tree.nodes[field]["value"]).strip().removeprefix("￥"))
+            except InvalidOperation:
+                raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH") from None
+            if cur_val != self._price:
                 raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH")
             return tree, _one(_named(tree, label, "ButtonControl", tree.branch(box)), "XUNMENG_CONFIRM_UNCONFIRMED")
         if label == "确认修改" and not self._price_open:
@@ -701,7 +712,12 @@ def _stage_price(port, nodes, price):
     modal = port.read_price_dialog()
     port.set_edit_value(modal, _price_input(modal), str(price))
     fresh = port.read_price_dialog()
-    if Decimal(fresh[_price_input(fresh)]["value"]) != price:
+    raw_val = fresh[_price_input(fresh)]["value"]
+    try:
+        parsed_val = Decimal(str(raw_val).strip().removeprefix("￥"))
+    except InvalidOperation:
+        raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH") from None
+    if parsed_val != price:
         raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH")
 
 
@@ -782,6 +798,13 @@ def _reconcile(port_factory, ctx, item):
 
 
 def _handle(action, port_factory, ctx, item):
+    try:
+        return _handle_inner(action, port_factory, ctx, item)
+    except ReadFailure as exc:
+        raise UiaExecutionError(f"XUNMENG_{exc.code}") from None
+
+
+def _handle_inner(action, port_factory, ctx, item):
     if action == "RECONCILE":
         return _reconcile(port_factory, ctx, item)
     port = _open_port(port_factory, ctx)

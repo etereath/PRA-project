@@ -669,3 +669,13 @@ def test_runtime_mapping_observations_pending_and_d4_replay(tmp_path):
         )
         assert db.execute("SELECT COUNT(*) FROM inventory_transactions").fetchone()[0] == 0
         assert tuple(db.execute("SELECT current_qty,version FROM inventory_balances").fetchone()) == (17, 1)
+
+
+def test_jincheng_all_tab_underline_tolerates_minor_width_inset():
+    from app.adapters.jincheng_windows_scans import _all_products_selected
+
+    tab = SimpleNamespace(visible=True, kind="TextControl", depth=21, name="全部(33)", rect=(1288, 295, 1391, 328))
+    inset_line = SimpleNamespace(visible=True, kind="GroupControl", depth=19, name="", rect=(1288, 340, 1387, 345))
+    other_tab_line = SimpleNamespace(visible=True, kind="GroupControl", depth=19, name="", rect=(1414, 340, 1522, 345))
+    assert _all_products_selected([tab, inset_line])
+    assert not _all_products_selected([tab, other_tab_line])

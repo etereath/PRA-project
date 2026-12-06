@@ -92,8 +92,8 @@ def _all_products_selected(document):
             node.visible
             and node.kind == "GroupControl"
             and node.depth == tab.depth - 2
-            and abs(node.rect[0] - left) <= 2
-            and abs(node.rect[2] - right) <= 2
+            and left - 4 <= node.rect[0] < node.rect[2] <= right + 4
+            and (node.rect[2] - node.rect[0]) >= (right - left) * 0.6
             and bottom < node.rect[1] <= bottom + (bottom - top)
             and 1 <= node.rect[3] - node.rect[1] <= (bottom - top) / 2
             for node in document
