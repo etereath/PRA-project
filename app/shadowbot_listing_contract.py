@@ -12,8 +12,8 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from app.shadowbot_contract_primitives import (
-    derive_v5_batch_semantics,
-    v5_result_counts,
+    derive_v5_batch_semantics as derive_v5_batch_semantics,
+    v5_result_counts as v5_result_counts,
 )
 
 
@@ -82,6 +82,7 @@ V5_ANOMALY_RESOLUTION_POLICIES = frozenset(
 )
 V5_PHASE_NAMES = frozenset(
     {
+        "LOGIN_VERIFICATION_REQUIRED",
         "CLAIMED",
         "UI_STARTED",
         "PREFLIGHT_VALIDATED",
