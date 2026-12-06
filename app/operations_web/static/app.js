@@ -41,10 +41,13 @@ for (const form of document.querySelectorAll("[data-manual-task-form]")) {
   const inventory = form.querySelector("[data-inventory-field]");
   const refresh = () => {
     const value = action.value;
-    price.hidden = value === "SET_OFFLINE";
-    inventory.hidden = value !== "SET_ONLINE";
-    priceInput.required = value !== "SET_OFFLINE";
-    inventory.querySelector("input").required = value === "SET_ONLINE";
+    price.hidden = value === "SET_OFFLINE" || value === "UPDATE_EXPOSURE";
+    inventory.hidden = value !== "SET_ONLINE" && value !== "UPDATE_EXPOSURE";
+    priceInput.required = !price.hidden;
+    priceInput.disabled = price.hidden;
+    const inventoryInput = inventory.querySelector("input");
+    inventoryInput.required = !inventory.hidden;
+    inventoryInput.disabled = inventory.hidden;
     const priceCopy = {
       SET_PRICE: ["目标价格", "请输入目标价格"],
       CHANGE_PRICE: ["加/降价金额", "正数加价，负数降价"],

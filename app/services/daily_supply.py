@@ -105,7 +105,17 @@ class DailySupplyService:
         }, actor=principal.subject, idempotency_key=idempotency_key.strip(), now=now)
 
     def view(self, *, fact_date: date, variety: str, grade: str, unit: str, before_sequence=None) -> dict:
-        now = self.clock()
+        sales = self.current_sales.read_all(platform_name=MAYI_HUATUAN_PLATFORM, now=self.clock(),
+                                           expected_cadence=self.expected_cadence)
+        reference = self.reference(fact_date=fact_date, variety=variety, grade=grade, unit=unit,
+                                   sales=sales, master=self.master_data.snapshot())
+        history = self.repository.history(fact_date=fact_date, variety=reference["variety"],
+                                          grade=reference["grade"], unit=reference["unit"],
+                                          before_sequence=before_sequence)
+        return {**reference, "history": history}
+
+    def reference(self, *, fact_date, variety, grade, unit, sales, master) -> dict:
+        """Compose one farm group using the caller's current sales and product snapshot."""
         variety, grade, unit = (normalize_mapping_text(value) for value in (variety, grade, unit))
         scope = dict(fact_date=fact_date, variety=variety, grade=grade, unit=unit)
         current = self.repository.current(**scope)
@@ -114,9 +124,7 @@ class DailySupplyService:
         carryover = current.get("CARRYOVER_CONFIRMED")
         if carryover and carryover["quantity"] is None:
             carryover = None
-        sales = self.current_sales.read_all(platform_name=MAYI_HUATUAN_PLATFORM, now=now,
-                                           expected_cadence=self.expected_cadence)
-        commitment = _group_commitment(sales, self.master_data.snapshot(), (variety, grade, unit))
+        commitment = _group_commitment(sales, master, (variety, grade, unit))
         # A qualified, explicitly empty whole-platform observation can prove 0.
         # An absent variety in a non-empty result is not silently interpreted as 0.
         if commitment is None and sales.total.quality == "CONFIRMED" and sales.total.quantity == 0:
@@ -137,5 +145,4 @@ class DailySupplyService:
             **scope, "group_key": forecast_group_key(variety, grade), "current": current,
             "supply": supply, "carryover": carryover, "commitment": commitment,
             "reference_quantity": quantity, "problems": tuple(problems),
-            "history": self.repository.history(**scope, before_sequence=before_sequence),
         }

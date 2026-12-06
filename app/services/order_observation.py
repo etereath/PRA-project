@@ -7,7 +7,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable, Mapping
 
@@ -39,6 +39,7 @@ TRADE_DAY_STATUSES = frozenset({"OPEN", "CLOSED"})
 ALLOWED_ORDER_PARENT_TYPES = frozenset({"FULL_MARKET_SCAN"})
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 JINCHENG_ORDER_PLATFORM = "锦成"
+XUNMENG_ORDER_PLATFORM = "寻梦"
 JINCHENG_RECONCILED = "JINCHENG_RECONCILED"
 
 
@@ -368,7 +369,12 @@ class OrderObservationImporter:
             order_time = self.operational_time.classify(
                 raw["order_created_at"]
             )
-            if (
+            if batch.platform_name == XUNMENG_ORDER_PLATFORM:
+                day = batch.requested_platform_trade_date
+                if (order_time.local_observed_at.date() not in {day - timedelta(days=1), day}
+                        or raw["order_created_at"] > batch.scan_completed_at):
+                    raise OrderObservationError("order_created_at outside selected Xunmeng session")
+            elif (
                 order_time.platform_trade_date
                 != batch.requested_platform_trade_date
             ):

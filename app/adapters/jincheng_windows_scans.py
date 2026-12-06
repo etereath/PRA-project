@@ -111,8 +111,9 @@ def _unique(nodes, code):
 def _product_tokens(tokens):
     result = []
     for token in tokens:
-        if _GRADE.fullmatch(token) and result and result[-1].endswith(("｜", "|")):
-            result[-1] += token
+        normalized_grade = unicodedata.normalize("NFKC", token)
+        if _GRADE.fullmatch(normalized_grade) and result and result[-1].endswith(("｜", "|")):
+            result[-1] += normalized_grade
         elif (
             result
             and re.fullmatch(r".+[｜|]【[A-Z](?:\+)?级】(?:.*[、，])?", result[-1])
@@ -402,7 +403,7 @@ class JinchengDesktop(ReadOnlyDesktop):
             for node in document
         )
         tokens = _product_tokens(_texts(_laid_out(document)))
-        return JinchengProductFrame(tokens, True, visible)
+        return JinchengProductFrame(tokens, True, visible, _scroll_percent(frame) == 100)
 
     def _product_scroll(self, *, upward=False):
         frame, _ = self.wait_read(self._product_page)
@@ -810,7 +811,7 @@ def capture_jincheng_scan(port, mode, *, delivery_range=None, delivery_date=None
             timings["sales"] = round(time.perf_counter() - start, 3)
             start = time.perf_counter()
         if mode in {"light", "full"}:
-            products = read_jincheng_products(port, max_frames=16)
+            products = read_jincheng_products(port, max_frames=16, light=mode == "light")
             payload = asdict(products)
             payload["rows"] = [
                 {
@@ -821,14 +822,13 @@ def capture_jincheng_scan(port, mode, *, delivery_range=None, delivery_date=None
                     },
                 }
                 for row in payload["rows"]
-                if mode == "full" or row["listing_state"] == "ONLINE"
             ]
             payload["observed_card_count"] = products.row_count
             sections["products"] = payload
             timings["products"] = round(time.perf_counter() - start, 3)
             if mode == "light":
                 sections["sales_product_links"] = _link_light_rows(
-                    sections["sales"], payload["rows"]
+                    sections["sales"], [row for row in payload["rows"] if row["listing_state"] == "ONLINE"]
                 )
         else:
             sections["orders"] = port.read_order_groups(delivery_date)

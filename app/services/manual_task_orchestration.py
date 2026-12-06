@@ -68,6 +68,7 @@ class ManualTaskRequest:
     target_inventory: int | None = None
     excluded_item_keys: tuple[str, ...] = ()
     idempotency_key: str = ""
+    internal_sku: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +371,7 @@ class ManualTaskApplicationService:
             if normalize_mapping_text(product.product_name) in wanted_varieties
             and normalize_mapping_text(product.grade) in wanted_grades
             and product.sale_enabled
+            and (not request.internal_sku or product.internal_sku.upper() == request.internal_sku)
         ]
         if not selected_products:
             errors.append("所选品种和等级没有可销售商品。")
@@ -454,7 +456,7 @@ class ManualTaskApplicationService:
         listing = self.runtime.get_listing_status(
             platform_name,
             platform_product_name,
-            product.grade,
+            mapping_record.grade if mapping_record else product.grade,
         )
         if listing is None:
             blockers.append("缺少该商品的最新平台状态。")
@@ -721,6 +723,7 @@ def _normalize_request(
         target_inventory=target_inventory,
         excluded_item_keys=exclusions,
         idempotency_key=idempotency_key,
+        internal_sku=request.internal_sku.strip().upper(),
     )
 
 
@@ -767,6 +770,7 @@ def _task_action_type(action: str) -> TaskActionType:
 
 def _request_payload(request: ManualTaskRequest) -> dict[str, object]:
     return {
+        **({"internal_sku": request.internal_sku} if request.internal_sku else {}),
         "varieties": list(request.varieties),
         "grades": list(request.grades),
         "platforms": list(request.platforms),

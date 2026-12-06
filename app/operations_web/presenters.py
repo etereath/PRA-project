@@ -20,6 +20,7 @@ from app.operations_web.read_models import (
     TodayReadModel,
 )
 from app.operations_web.rendering import html
+from app.services.multiplatform_portfolio import INVENTORY_SCOPE_NOTE, MultiplatformPortfolio
 
 
 def render_price_execution_resolution(model, *, csrf_token, idempotency_key, subject, can_handle, error=''):
@@ -61,6 +62,8 @@ MANUAL_ACTION_LABELS = {
     "update_price": "调整价格",
     "set_offline": "下架",
     "set_online": "上架",
+    "update_exposure": "调整平台可售量",
+    "UPDATE_EXPOSURE": "调整平台可售量",
 }
 
 
@@ -132,6 +135,7 @@ def render_today(model: TodayReadModel) -> str:
     </section>
     {render_state(model.state)}
     <section class="metric-grid">{metrics}</section>
+    <p class="form-hint">{INVENTORY_SCOPE_NOTE}</p>
     <section class="panel">
       <header class="panel-header"><div><h2>{html(model.products.title)}</h2><p>{html(product_note)}</p></div><a href="{html(product_link)}">{html(product_link_label)}</a></header>
       {render_table(model.products)}
@@ -187,6 +191,7 @@ def render_database(model: DatabaseReadModel) -> str:
       <header class="panel-header"><div><h2>{html(model.section_title)}</h2></div></header>
       {filters}
       <nav class="chip-row" aria-label="数据集">{datasets}</nav>
+      {f'<p class="form-hint">{INVENTORY_SCOPE_NOTE}</p>' if model.section == 'business' else ''}
       {render_table(model.table)}
     </section>
     """
@@ -196,6 +201,7 @@ def render_management(
     model: ManagementReadModel,
     *,
     csrf_token: str,
+    portfolio: MultiplatformPortfolio | None = None,
     task_scope_options=None,
     task_preview=None,
     task_preview_token: str = "",
@@ -316,13 +322,61 @@ def render_management(
     </section>
     <nav class="section-tabs" aria-label="业务管理分页"><a class="active" href="#tasks">创建任务</a><a href="#reviews">人工复核</a><a href="#automation">自动化方案</a></nav>
     {task_controls}
+    {_render_portfolio(portfolio, csrf_token, model.task_idempotency_key) if portfolio else ''}
     {recovery_controls}
     {master_data_controls}
-    <section class="panel"><header class="panel-header"><div><h2>人工库存调整</h2><p>输入本次增加或减少的数量，并记录来源和原因</p></div></header><div class="form-shell">{render_state(model.inventory_state)}{inventory_error}{receipt}{inventory_form}</div></section>
+    <section class="panel"><header class="panel-header"><div><h2>人工库存调整</h2><p>输入本次增加或减少的数量，并记录来源和原因</p><p>{INVENTORY_SCOPE_NOTE}</p></div></header><div class="form-shell">{render_state(model.inventory_state)}{inventory_error}{receipt}{inventory_form}</div></section>
     <section class="panel" id="tasks"><header class="panel-header"><div><h2>当前任务</h2><p>选择待执行任务并再次确认后，才会发送到平台</p></div></header>{execution_controls}{render_table(model.pending_tasks)}</section>
     <section class="panel" id="reviews"><header class="panel-header"><div><h2>人工复核</h2><p>查看原因并选择处理结果</p></div></header>{review_controls}{render_table(model.pending_reviews)}</section>
     <section class="panel" id="automation"><header class="panel-header"><div><h2>自动化方案</h2><p>设置定时扫描、日结、任务生成和库存预警</p></div></header>{automation_controls}{render_table(model.automation_runs)}</section>
     """
+
+
+def _render_portfolio(portfolio, csrf_token, idempotency_key):
+    health = {"HEALTHY": "正常", "STALE": "已过期", "PARTIAL": "不完整", "UNAVAILABLE": "不可用"}
+
+    def value(number):
+        return html(number) if number is not None else "—"
+
+    def observed(stamp):
+        return html(stamp.astimezone().isoformat(sep=" ", timespec="minutes")) if stamp else "—"
+
+    parts = ['<section class="panel"><h2>三平台当日销量与商品状态</h2><div class="table-scroll"><table>'
+             '<thead><tr><th>平台</th><th>当日销量（扎）</th><th>来源健康度</th><th>最近观察</th><th>来源</th></tr></thead><tbody>']
+    for sale in portfolio.platform_sales:
+        parts.append(f'<tr><td>{html(sale.platform_name)}</td><td>{value(sale.sales_qty)}</td>'
+                     f'<td>{health[sale.health_status]}</td><td>{observed(sale.latest_observed_at)}</td>'
+                     f'<td>{html(sale.source_note)}</td></tr>')
+    parts.append(f'</tbody></table></div><p>三平台总销量：{value(portfolio.total_sales_qty)} · '
+                 f'已可用平台小计：{value(portfolio.available_platforms_sales_subtotal)} 扎'
+                 f'（纳入：{html("、".join(portfolio.included_platforms) or "无")}，'
+                 f'缺失：{html("、".join(portfolio.missing_platforms) or "无")}）</p>')
+    if portfolio.product_note:
+        parts.append(f'<p>{html(portfolio.product_note)}</p>')
+    if portfolio.products:
+        parts.append(f'<p class="form-hint">{INVENTORY_SCOPE_NOTE}</p>')
+    for product in portfolio.products:
+        parts.append(f'<h3>{html(product.variety)} · {html(product.grade)} · {html(product.internal_sku)}</h3>'
+                     f'<p>实物库存余额：{value(product.physical_inventory_qty)} {html(product.unit)} · '
+                     f'全场供给与结余参考：{value(product.supply_carryover_reference)} {html(product.unit)}</p>'
+                     '<div class="table-scroll"><table><thead><tr><th>平台</th><th>上下架</th><th>供货价</th>'
+                     '<th>平台可售量</th><th>最近观察</th><th>健康度</th></tr></thead><tbody>')
+        for row in product.platform_exposures:
+            status = {"online": "上架", "offline": "下架"}.get(row.online_status, "—")
+            parts.append(f'<tr><td>{html(row.platform_name)}</td><td>{status}</td><td>{value(row.current_price)}</td>'
+                         f'<td>{value(row.platform_stock_qty)}</td><td>{observed(row.observed_at)}</td>'
+                         f'<td>{health[row.health_status]}</td></tr>')
+        parts.append('</tbody></table></div>')
+    for index, item in enumerate(portfolio.online_suggestions):
+        fields = {"csrf_token": csrf_token, "idempotency_key": f"{idempotency_key}:online:{index}", "action": "SET_ONLINE",
+                  "platforms": item.platform_name, "varieties": item.variety, "grades": item.grade,
+                  "internal_sku": item.sku, "price_value": item.current_price, "target_inventory": item.platform_stock_qty}
+        parts.append('<form method="post" action="/management/tasks/preview">')
+        parts.extend(f'<input type="hidden" name="{name}" value="{html(val)}">' for name, val in fields.items())
+        parts.append(f'<button type="submit">快捷发起人工上架 · {html(item.platform_name)} · '
+                     f'{html(item.variety)} {html(item.grade)}（{html(item.sku)}）</button></form>')
+    parts.append('</section>')
+    return "".join(parts)
 
 
 def _render_master_data_controls(
@@ -767,7 +821,8 @@ def _render_manual_task_controls(
             f"<td>{html(item.variety)} · {html(item.grade)}</td>"
             f"<td>{html(item.platform_name)}</td>"
             f"<td>{html(item.current_status or '不可用')} / {html(str(item.current_price) if item.current_price is not None else '—')}</td>"
-            f"<td>{html(str(item.target_price) if item.target_price is not None else _manual_action_label(item.action_type))}</td>"
+            f"<td>{html(str(item.target_price) if item.target_price is not None else _manual_action_label(item.action_type))}"
+            f"{html(f' · 平台可售量 {item.target_inventory}' if item.target_inventory is not None else '')}</td>"
             f"<td>{html('；'.join(item.blockers) or '可创建')}</td>"
             "</tr>"
             for item in preview.items
@@ -782,6 +837,7 @@ def _render_manual_task_controls(
             for value in values
         )
         hidden_values = (
+            f'<input type="hidden" name="internal_sku" value="{html(preview.request.internal_sku)}">'
             f'<input type="hidden" name="action" value="{html(preview.request.action)}">'
             f'<input type="hidden" name="price_value" value="{html(str(preview.request.price_value or ""))}">'
             f'<input type="hidden" name="target_inventory" value="{html(str(preview.request.target_inventory if preview.request.target_inventory is not None else ""))}">'
@@ -821,7 +877,7 @@ def _render_manual_task_controls(
         <fieldset><legend>品种（可多选）</legend><div class="chip-row">{checks('varieties', options.varieties)}</div></fieldset>
         <fieldset><legend>等级（可多选）</legend><div class="chip-row">{checks('grades', options.grades)}</div></fieldset>
         <fieldset><legend>平台（可多选）</legend><div class="chip-row">{platform_choices}</div></fieldset>
-        <label>任务类型<select name="action" data-task-action><option value="SET_PRICE">调整价格到</option><option value="CHANGE_PRICE">加/降价</option><option value="SET_OFFLINE">下架</option><option value="SET_ONLINE">上架</option></select></label>
+        <label>任务类型<select name="action" data-task-action><option value="SET_PRICE">调整价格到</option><option value="CHANGE_PRICE">加/降价</option><option value="UPDATE_EXPOSURE">调整平台可售量</option><option value="SET_OFFLINE">下架</option><option value="SET_ONLINE">上架</option></select></label>
         <label data-price-field><span data-price-label>目标价格</span><input name="price_value" inputmode="decimal" placeholder="请输入目标价格"></label>
         <label data-inventory-field hidden>平台目标可售量<input name="target_inventory" type="number" min="0" step="1"></label>
         <footer class="dialog-actions"><button type="button" class="secondary" data-dialog-close>取消</button><button type="submit"{' disabled' if not platform_ready else ''}>预览任务</button></footer>
