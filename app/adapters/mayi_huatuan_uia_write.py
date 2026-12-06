@@ -574,9 +574,25 @@ class LiveMayiUiaWritePort:
         x, y = map(int, target.center)
         sdk = self.driver.sdk
         hit = sdk.ControlFromPoint(x, y)
-        while hit is not None and not sdk.ControlsAreSame(hit, target.control):
-            hit = hit.GetParentControl()
         _require(hit is not None, "MAYI_TARGET_OCCLUDED")
+        ancestors = []
+        idx = node
+        while idx is not None:
+            ancestors.append(self._controls[idx].control)
+            if idx == tree.frame:
+                break
+            idx = tree.nodes[idx]["parent"]
+        matched = any(sdk.ControlsAreSame(hit, anc) for anc in ancestors)
+        if not matched:
+            cursor = hit
+            for _ in range(20):
+                cursor = cursor.GetParentControl()
+                if cursor is None:
+                    break
+                if sdk.ControlsAreSame(cursor, target.control):
+                    matched = True
+                    break
+        _require(matched, "MAYI_TARGET_OCCLUDED")
         self.driver._require_foreground()
 
     def click(self, tree, node):
@@ -614,11 +630,17 @@ class LiveMayiUiaWritePort:
         ]
         _require(node in matches, "MAYI_UI_CHANGED")
         ordinal, expected_count = matches.index(node), len(matches)
+        prev_top = None
         for _ in range(60):
             rect = tree.nodes[node]["rect"]
             viewport = tree.nodes[scroll]["rect"]
-            if viewport[1] < (rect[1] + rect[3]) / 2 < min(viewport[3], tree.nodes[0]["rect"][3]):
+            win_bottom = min(viewport[3], tree.nodes[0]["rect"][3])
+            comfortably_visible = viewport[1] + 40 <= rect[1] and rect[3] <= win_bottom - 60
+            fully_inside = viewport[1] + 4 <= rect[1] and rect[3] <= win_bottom - 8
+            at_scroll_end = prev_top is not None and rect[1] == prev_top
+            if comfortably_visible or (fully_inside and at_scroll_end):
                 return self._settle_target(tree, node, key, ordinal, expected_count, original)
+            prev_top = rect[1]
             self.driver.scroll_listing_read_only()
             tree = self.snapshot()
             _require(self._active_signature(tree) == original, "MAYI_UI_CHANGED")

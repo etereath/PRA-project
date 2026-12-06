@@ -479,20 +479,28 @@ def test_live_port_guard_and_reveal_settle_ignore_non_semantic_jitter():
     tree = Tree(base)
     card_price = _list_cards(tree, "online")[0][1]["price"]
 
-    # 1. guard() ignores off-target ImageControl name jitter when active semantics & target rect hold.
+    # 1. guard() ignores off-target ImageControl name jitter when active semantics & target rect hold,
+    #    and accepts WMPF ControlFromPoint hitting target's direct parent GroupControl while rejecting siblings.
     jitter = deepcopy(base)
     img_idx = next(i for i in tree.active if jitter[i]["control_type"] == "ImageControl")
     jitter[img_idx]["name"] = "要获取缺失的图片说明，请打开上下文菜单。"
     port = object.__new__(LiveMayiUiaWritePort)
     port.driver = Mock()
-    port.driver.sdk.ControlFromPoint.return_value = "hit"
-    port.driver.sdk.ControlsAreSame.return_value = True
     port._controls = [
-        SimpleNamespace(visible=True, center=(10, 10), control=SimpleNamespace(IsEnabled=True))
-        for _ in jitter
+        SimpleNamespace(visible=True, center=(10, 10), control=SimpleNamespace(IsEnabled=True, idx=i))
+        for i in range(len(jitter))
     ]
+    parent_ctrl = port._controls[tree.nodes[card_price]["parent"]].control
+    port.driver.sdk.ControlFromPoint.return_value = parent_ctrl
+    port.driver.sdk.ControlsAreSame.side_effect = lambda a, b: a is b
     port.snapshot = lambda: Tree(jitter)
     port.guard(tree, card_price)
+
+    sibling_hit = SimpleNamespace(GetParentControl=lambda: None)
+    port.driver.sdk.ControlFromPoint.return_value = sibling_hit
+    with pytest.raises(UiaExecutionError, match="MAYI_TARGET_OCCLUDED"):
+        port.guard(tree, card_price)
+    port.driver.sdk.ControlFromPoint.return_value = port._controls[card_price].control
 
     # 2. guard() still rejects target rect movement or semantic text change with MAYI_UI_CHANGED.
     moved = deepcopy(base)
