@@ -1,0 +1,504 @@
+"""Offline fixture/SQLite/queue acceptance for Xunmeng; no desktop dependency."""
+import hashlib
+import json
+from contextlib import closing, nullcontext
+from copy import deepcopy
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from app.adapters.xunmeng_order import parse_today_sales, session_order_batch
+from app.adapters.xunmeng_products import PLATFORM, parse_product_list
+from app.adapters.xunmeng_uia_write import (
+    ACTIONS, inspect_edit, inspect_xunmeng_auto_relist_switch, register_xunmeng_uia_handlers,
+)
+from app.automation_models import AutomationJob, AutomationRunOutcome
+from app.enums import AutomationRunStatus
+from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
+from app.services.automation import CHILD_ONLY, FULL_MARKET_SCAN, INTERVAL_MINUTES, LISTING_STATUS_SCAN, ONLINE_PULSE, ORDER_SCAN
+from app.services.order_observation import OrderObservationError, OrderObservationImporter
+from app.services.shadowbot_commit_batch import build_commit_manifest, build_commit_request
+from app.services.shadowbot_listing_action_contract import (
+    V5_GATE_SUMMARY_SCHEMA_VERSION,
+    build_listing_action_manifest,
+    build_listing_action_reconcile_request,
+    build_listing_action_request,
+)
+from app.services.shadowbot_queue import read_checked_queue_json
+from app.services.uia_write_worker import UiaActionRegistry, UiaWriteWorker
+from app.services.xunmeng_runtime import XunmengRuntime, import_product_mappings
+from tests.test_runtime_master_data import _activate_candidate, _import_candidate, _sources
+
+TREES = Path(__file__).parent / "fixtures" / "uia_trees"
+NOW = datetime(2026, 12, 5, 11, tzinfo=UTC)
+TARGET = date(2026, 12, 5)
+
+
+def nodes(page):
+    return json.loads((TREES / f"xunmeng_{page}.json").read_text(encoding="utf-8"))["nodes"]
+
+
+def complete_list():
+    result = nodes("product_list")
+    assert result[576]["name"] == "加载更多"
+    result[576]["name"] = "没有更多了"
+    return result
+
+
+def parse_all(tree):
+    return parse_product_list(tree, selected_tab="全部")
+
+
+def test_product_and_sales_trees():
+    partial = parse_all(nodes("product_list"))
+    assert partial.completeness == "PARTIAL"
+    a, b = partial.rows[:2]
+    assert (a.stems_per_bunch, b.stems_per_bunch, b.name, b.grade) == (10, 20, "o级单头玫瑰卡布", "O")
+    assert (b.status, b.video_status, b.inventory, b.cumulative_sold) == ("offline", "视频已过期", 30, 54)
+    expired = complete_list()
+    expired[113]["name"] = "已过期"
+    assert parse_all(expired).rows[1].status == "expired"
+    expired[113]["name"], expired[133]["name"] = "已下架", "视频推广中 >"
+    assert (parse_all(expired).rows[1].status, parse_all(expired).rows[1].video_status) == ("offline", "视频推广中")
+    expired[111]["name"] = "0级"
+    assert not parse_all(expired).rows[1].unique
+    assert parse_all(complete_list()).completeness == "COMPLETE"
+    selling = nodes("product_list_selling")
+    first = parse_product_list(selling, selected_tab="出售中")
+    assert first.completeness == "PARTIAL" and not first.rows
+    first = parse_product_list(selling, selected_tab="出售中", previous_loaded=first, load_completed=True)
+    assert first.completeness == "PARTIAL"
+    assert parse_product_list(selling, selected_tab="出售中", previous_loaded=first, load_completed=True).completeness == "COMPLETE"
+    sales = nodes("today_sales")
+    assert parse_today_sales(sales).empty and sales[316]["name"] == "没有数据"
+    sales[316]["name"] = "没有更多了"
+    # Append cells under the same scroll container before its endpoint (UIA parent indices unchanged).
+    sales[314]["name"] = "o级单头玫瑰卡布"
+    sales[315]["control_type"] = "TextControl"
+    sales[315]["name"] = "O级"
+    sales[316]["name"] = "12"
+    sales.append(dict(sales[316], parent=308, name="没有更多了"))
+    page = parse_today_sales(sales)
+    assert (page.range_text, page.endpoint, page.rows[0].quantity, page.rows[0].unit) == ("今日", "没有更多了", "12", "扎")
+    tree = nodes("product_edit")
+    edit = inspect_edit(tree)
+    assert str(edit.price) == "3.5" and edit.inventory == 150 and edit.auto_state == "OFF"
+    assert {"否", "是"} <= {node[2] for node in edit.switches[1]}
+
+
+def schedule(service, kind, *, platform=PLATFORM, parent=None):
+    job = AutomationJob("XM-" + kind + platform, kind, kind, not parent, CHILD_ONLY if parent else INTERVAL_MINUTES,
+                        "-" if parent else "60", 50, {"platform_name": platform, "catchup_policy": "LATEST_ONLY"})
+    repo = service.automation
+    job = repo.upsert_job(job, now=NOW)
+    if parent:
+        relation = "ORDER_SCAN_CHILD" if kind == ORDER_SCAN else "LISTING_STATUS_CHILD"
+        run, _ = repo.ensure_child_run_fenced(parent, job, relation_type=relation, now=NOW)
+    else:
+        run, _ = repo.ensure_run(job=job, scheduled_for=NOW, time_context=service.time.classify(NOW),
+                                 initial_status=AutomationRunStatus.SCHEDULED, now=NOW)
+    return run
+
+
+def acquire(service, run):
+    claim = service.automation.claim_run(run_id=run.run_id, owner_token="XM-owner", now=NOW, lease_seconds=300)
+    assert claim is not None
+    return claim
+
+
+def finish(service, claim):
+    assert service.automation.finish_run(claim, outcome=AutomationRunOutcome(AutomationRunStatus.SUCCESS), now=NOW)
+
+
+def child_runs(service, *kinds, platform=PLATFORM):
+    parent = acquire(service, schedule(service, FULL_MARKET_SCAN, platform=platform))
+    children = [schedule(service, kind, platform=platform, parent=parent) for kind in kinds]
+    finish(service, parent)
+    return children
+
+
+def order_capture():
+    base = dict(order_type="普通订单", status="已完成", product_name="艾蒿", grade="B级", quantity=2,
+                transaction_amount="7.00", order_created_at="2026-12-05T18:00:09+08:00")
+    return dict(selected_session=TARGET.isoformat(), selected_type="普通订单", selected_status="全部状态",
+                scan_started_at=NOW.isoformat(), scan_completed_at=NOW.isoformat(), page_count=1,
+                from_first_page=True, endpoint="没有更多了",
+                rows=[base, dict(base, status="待付款"), dict(base, order_created_at="2026-12-04T20:00:00+08:00"),
+                      dict(base, status="已取消"), dict(base, order_type="代卖订单")])
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    db = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
+    db.init_schema()
+    return XunmengRuntime(db, clock=lambda: NOW)
+
+
+def test_runtime_mapping_scans_session_replay_and_inventory(runtime, tmp_path):
+    db = runtime.runtime
+    books = _sources(tmp_path)
+    service, _, imported = _import_candidate(db, *books)
+    _activate_candidate(service, imported, *books)
+    all_nodes = complete_list()
+    products = parse_all(all_nodes)
+    first = products.rows[0]
+    assignments = {first.digest: "SKU-001"}
+    import_product_mappings(db, products, assignments, actor="test")
+    import_product_mappings(db, products, assignments, actor="test")
+    mapped = [r for r in runtime.master.mapping_snapshot().mappings.records if r.platform_name == PLATFORM]
+    assert [(r.internal_sku, r.platform_product_identity_digest) for r in mapped] == [("SKU-001", first.digest)]
+    assert runtime.write_mapping_enabled(products, "SKU-001", first.digest)
+    with closing(db.connect_write()) as conn, conn:
+        conn.execute("INSERT INTO inventory_balances VALUES (?, ?, ?, ?, ?)",
+                     ("SKU-001", 17, 1, "opening-test", NOW.isoformat()))
+    light = schedule(runtime, ONLINE_PULSE)
+    full, order = child_runs(runtime, LISTING_STATUS_SCAN, ORDER_SCAN)
+    selling = deepcopy(all_nodes)
+    for node in selling[53:576]:
+        if node["name"] == "已下架":
+            node["name"] = "出售中"
+        elif node["name"].strip() == "上架":
+            node["name"] = "下架"
+    online = parse_product_list(selling, selected_tab="出售中")
+    assert online.rows and all(r.status == "online" for r in online.rows)
+    for run, capture in ((light, online), (full, products)):
+        claim = acquire(runtime, run)
+        result = runtime.import_products(claim, capture, started=NOW, completed=NOW)
+        assert result.item_count == len(capture.rows) and not result.already_imported
+        finish(runtime, claim)
+        assert runtime.import_products(claim, capture, started=NOW, completed=NOW).already_imported
+    order = acquire(runtime, order)
+    result = runtime.import_orders(order, order_capture(), target=TARGET)
+    assert (result.item_count, result.transaction_amount_total) == (2, 14)
+    assert {i.order_created_at.isoformat() for i in result.items} == {
+        "2026-12-04T12:00:00+00:00", "2026-12-05T10:00:09+00:00"}
+    assert all(i.platform_trade_date == TARGET and i.internal_sku == "SKU-001" for i in result.items)
+    finish(runtime, order)
+    assert runtime.import_orders(order, order_capture(), target=TARGET).replayed
+    with closing(db.connect_read()) as conn:
+        assert conn.execute("SELECT current_qty, version FROM inventory_balances WHERE internal_sku='SKU-001'").fetchone()[:] == (17, 1)
+        assert conn.execute("SELECT COUNT(*) FROM inventory_transactions WHERE transaction_type='SALES_DEDUCTION'").fetchone()[0] == 0
+    # Second card now has exactly the first card's identity on this acquisition.
+    for field, source in ((109, 59), (111, 61), (117, 67)):
+        all_nodes[field]["name"] = all_nodes[source]["name"]
+    duplicated = parse_all(all_nodes)
+    assert not any(r.unique for r in duplicated.rows[:2])
+    assert not runtime.write_mapping_enabled(duplicated, "SKU-001", first.digest)
+    import_product_mappings(db, products, assignments, actor="test")
+    assert not runtime.write_mapping_enabled(products, "SKU-001", first.digest)
+    assert [r.mapping_status.value for r in runtime.master.mapping_snapshot().mappings.records
+            if r.platform_name == PLATFORM] == ["DISABLED"]
+    all_nodes[67]["name"] = ""
+    assert not parse_all(all_nodes).rows[0].identity
+
+
+@pytest.mark.parametrize("instant", ["2026-12-03T20:00:00+08:00", "2026-12-06T01:30:00+08:00",
+                                      "2026-12-05T19:00:01+08:00"])
+def test_outside_xunmeng_session(runtime, instant):
+    claim = acquire(runtime, child_runs(runtime, ORDER_SCAN)[0])
+    capture = order_capture()
+    capture["rows"][0]["order_created_at"] = instant
+    batch = session_order_batch(capture, requested_platform_trade_date=TARGET, automation_run_id=claim.run.run_id,
+                                observation_batch_id="XM-ORDER-BAD")
+    runtime.automation.bind_order_scan_target_trade_date(claim, target_trade_date=TARGET, now=NOW)
+    with pytest.raises(OrderObservationError, match="outside selected"):
+        OrderObservationImporter(runtime.runtime, operational_time=runtime.time, clock=lambda: NOW).import_batch(
+            batch, claim=claim, mappings=runtime.master.repository.compiled_mappings())
+
+
+def test_mayi_cutoff_unchanged_and_empty_scope(runtime):
+    platform = "蚂蚁花团供应商"
+    claim = acquire(runtime, child_runs(runtime, ORDER_SCAN, platform=platform)[0])
+    capture = order_capture()
+    args = dict(requested_platform_trade_date=TARGET, automation_run_id=claim.run.run_id, observation_batch_id="XM-TEST")
+    batch = session_order_batch(capture, **args)
+    runtime.automation.bind_order_scan_target_trade_date(claim, target_trade_date=TARGET, now=NOW)
+    with pytest.raises(OrderObservationError, match="different platform trade date"):
+        OrderObservationImporter(runtime.runtime, operational_time=runtime.time, clock=lambda: NOW).import_batch(
+            replace(batch, platform_name=platform), claim=claim, mappings=runtime.master.repository.compiled_mappings())
+    capture.update(rows=[], endpoint="没有订单", loaded_stable=True)
+    assert session_order_batch(capture, **args).end_marker_kind == "TRUSTED_EMPTY"
+    for changes in ({"loaded_stable": False}, {"selected_type": "代卖订单"}, {"selected_session": "2026-12-04"}):
+        with pytest.raises(OrderObservationError):
+            session_order_batch({**capture, **changes}, **args)
+
+
+class Replay:
+    def __init__(self):
+        self.cards = complete_list()
+        self.edit = nodes("product_edit")
+        self.actions = []
+        self.failure = ""
+        self.pending = None
+        self.price_dialog = [dict(control_type="GroupControl", name="", parent=None)]
+        self.price_dialog.extend(dict(control_type=kind, name=label, parent=0, is_enabled=True, value=value)
+                                 for kind, label, value in (("TextControl", "元/扎", None),
+                                                            ("EditControl", "", "3.5"),
+                                                            ("ButtonControl", "排首位", None),
+                                                            ("ButtonControl", "有优势", None),
+                                                            ("ButtonControl", "确认", None)))
+
+    def reset_to_home(self):
+        self.actions.append("首页")
+        return True
+
+    def read_all_from_start(self):
+        self.actions.append("全部")
+        return deepcopy(self.cards)
+
+    def write_mapping_enabled(self, capture, sku, digest):
+        return any(r.unique and r.digest == digest for r in capture.rows)
+
+    def open_edit(self, product):
+        assert product.name == "艾蒿"
+        self.actions.append("编辑")
+        return self.read_edit()
+
+    def read_edit(self):
+        return deepcopy(self.edit)
+
+    def open_supply_price_row(self, tree, index):
+        assert tree == self.edit and index == 684
+        self.actions.append("供货价")
+
+    def read_price_dialog(self):
+        return deepcopy(self.price_dialog)
+
+    def set_edit_value(self, tree, index, text):
+        assert tree[index]["control_type"] == "EditControl"
+        if tree == self.price_dialog:
+            assert index == 2
+            self.actions.append("元/扎")
+            self.pending = self.price_dialog[index]["value"] = text
+        else:
+            assert tree == self.edit and index == 703
+            self.actions.append("可售数量")
+            self.edit[702]["value"] = self.edit[703]["value"] = text
+
+    def prepare_listing_confirmation(self, product, action):
+        assert product.digest == parse_all(self.cards).rows[0].digest
+        self.actions.append(action)
+
+    def check_confirmation(self, confirmation):
+        assert confirmation in {"上架", "下架", "确认修改", "确认"}
+        if self.failure == "focus":
+            raise RuntimeError("focus lost")
+
+    def submit_once(self, confirmation):
+        self.actions.append("提交:" + confirmation)
+        if confirmation == "确认":
+            self.cards[78]["name"] = self.edit[692]["name"] = self.pending
+        elif confirmation == "确认修改":
+            self.cards[74]["name"] = self.edit[702]["value"]
+        if confirmation in {"上架", "下架"} or self.failure == "relist":
+            self.cards[63]["name"] = "已下架" if confirmation == "下架" else "出售中"
+        if self.failure == "switch":
+            self.edit[740]["rect"] = [1397, 1109, 1444, 1156]
+        if self.failure == "radio":
+            self.edit[723]["rect"][0] += 2
+
+
+def requests(port, action, *, count=1):
+    batch = "BATCH-" + uuid4().hex
+    products = parse_all(port.cards).rows[:count]
+    mapping = {f"SKU-{i}": dict(expected_product_name=r.name, expected_grade=r.grade,
+                                 platform_product_identity_digest=r.digest) for i, r in enumerate(products)}
+    items = []
+    for i, row in enumerate(products):
+        item = dict(source_task_id=f"TASK-XM-{i}", internal_sku=f"SKU-{i}")
+        if action == "UPDATE_PRICE":
+            item.update(expected_old_price=str(row.price), target_price="4.30")
+        else:
+            item.update(expected_old_status=row.status, target_status={"SET_ONLINE": "online", "SET_OFFLINE": "offline"}.get(action, row.status),
+                        expires_at=(datetime.now(UTC) + timedelta(minutes=10)).isoformat())
+            if action == "UPDATE_EXPOSURE":
+                item.update(expected_old_inventory=row.inventory, target_inventory=160)
+            if action == "SET_ONLINE":
+                item.update(target_price=str(row.price), target_inventory=row.inventory)
+        items.append(item)
+    shared = dict(batch_id=batch, task_items=items, identity_mapping=mapping, platform_name=PLATFORM)
+    opts = dict(execution_profile="production", batch_task_id="TASK-XM-BATCH", execution_attempt_id="ATTEMPT-" + uuid4().hex,
+                executor_kind="WINDOWS_UIA", applet_uri="")
+    if action == "UPDATE_PRICE":
+        return build_commit_request(build_commit_manifest(**shared), operation_id="OP-XM-BATCH", **opts)
+    manifest = build_listing_action_manifest(**shared, action_type=action.lower(), mapping_source_version="sha256:" + "a" * 64)
+    gate = dict(schema_version=V5_GATE_SUMMARY_SCHEMA_VERSION, gate_phase="PRE_PUBLISH", evaluated_at=datetime.now(UTC).isoformat(),
+                items=[dict(internal_sku=i["internal_sku"], operation_id=i["operation_id"], decision="EXECUTE",
+                            lock_status="ACTIVE", lock_operation_id=i["operation_id"], block_reasons=[]) for i in manifest["items"]])
+    return build_listing_action_request(manifest, batch_operation_id="OP-XM-BATCH", gate_summary=gate, **opts)
+
+
+def execute(tmp_path, port, request, *, enabled=ACTIONS):
+    registry = UiaActionRegistry()
+    register_xunmeng_uia_handlers(registry, lambda: port, enabled_actions=enabled)
+    worker = UiaWriteWorker(tmp_path / "queue", registry=registry, telemetry_collector=dict,
+                            desktop_lock_factory=lambda: nullcontext(SimpleNamespace(abandoned=True)))
+    worker.paths.ensure()
+    attempt = request["execution_attempt_id"]
+    path = worker.paths.inbox / f"{attempt}.ready.json"
+    data = json.dumps(request, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(data)
+    path.with_suffix(".json.sha256").write_text(hashlib.sha256(data).hexdigest(), encoding="ascii")
+    assert worker.run(once=True)["processed"] == 1
+    return read_checked_queue_json(worker.paths.results / f"{attempt}.result.json")[0]
+
+
+@pytest.mark.parametrize(("rect", "error"), [
+    ([1397, 1109, 1444, 1156], "XUNMENG_AUTO_RELIST_ENABLED"),
+    (None, "XUNMENG_SWITCH_STATE_UNCONFIRMED"),
+    ([1375, 1109, 1422, 1156], "XUNMENG_SWITCH_STATE_UNCONFIRMED"),
+])
+def test_switch_prevents_even_staging(tmp_path, rect, error):
+    port = Replay()
+    port.edit[740]["rect"] = rect
+    if error.endswith("ENABLED"):
+        assert inspect_xunmeng_auto_relist_switch(port.edit) == "ON"
+    result = execute(tmp_path, port, requests(port, "UPDATE_EXPOSURE"))
+    assert result["items"][0]["error_code"] == error
+    assert result["status"] == "FAILED" and port.actions == ["首页", "全部", "编辑"]
+
+
+def test_restock_then_separate_online_price_and_offline(tmp_path):
+    port = Replay()
+    for action, expected in (("UPDATE_EXPOSURE", "offline"), ("SET_ONLINE", "online"),
+                             ("UPDATE_PRICE", "online"), ("SET_OFFLINE", "offline")):
+        result = execute(tmp_path, port, requests(port, action))
+        item, = result["items"]
+        assert (item.get("operation_result") or item.get("status")) == "VERIFIED", result
+        assert (item["actual_inventory"], item["actual_status"]) == (160, expected)
+    assert [s for s in port.actions if s.startswith("提交:")] == ["提交:确认修改", "提交:上架", "提交:确认", "提交:下架"]
+    assert port.actions.count("供货价") == 1 and port.actions.count("元/扎") == 1
+    assert not {"排首位", "有优势"} & set(port.actions)
+    assert parse_all(port.cards).rows[0].price == inspect_edit(port.edit).price
+    assert str(inspect_edit(port.edit).price) == "4.30"
+
+
+@pytest.mark.parametrize("failure", ["relist", "switch", "radio"])
+def test_post_submit_unknown_stops_batch_and_reconcile_is_readonly(tmp_path, failure):
+    port = Replay()
+    port.failure = failure
+    request = requests(port, "UPDATE_EXPOSURE", count=2)
+    result = execute(tmp_path, port, request)
+    assert result["status"] == "UNKNOWN"
+    assert [i["operation_result"] for i in result["items"]] == ["NEEDS_RECONCILIATION", "NOT_ATTEMPTED"]
+    assert port.actions.count("提交:确认修改") == 1
+    reconcile = build_listing_action_reconcile_request(request, result, operation_id=request["items"][0]["operation_id"])
+    assert build_listing_action_reconcile_request(request, result, operation_id=request["items"][0]["operation_id"])[
+        "execution_attempt_id"] == reconcile["execution_attempt_id"]
+    port.actions.clear()
+    readback = execute(tmp_path, port, reconcile)
+    item, = readback["items"]
+    assert port.actions == ["首页", "全部", "编辑"]
+    assert not item["action_confirm_clicked"] and not item["detail_save_clicked"]
+    assert item["actual_inventory"] == 160 and item["actual_price"] == "3.50"
+    assert item["operation_result"] == "NEEDS_RECONCILIATION"
+    if failure == "relist":
+        assert item["actual_status"] == "online" and item["operation_result"] == "NEEDS_RECONCILIATION"
+
+
+def test_default_disabled_and_placeholder_inventory(tmp_path):
+    port = Replay()
+    registry = UiaActionRegistry()
+    register_xunmeng_uia_handlers(registry, lambda: port)
+    req = requests(port, "UPDATE_PRICE")
+    assert registry.resolve(req) is None
+    port.edit[702]["value"] = port.edit[703]["value"] = "0"
+    result = execute(tmp_path, port, req)
+    assert result["items"][0]["error_code"] == "XUNMENG_LIST_EDIT_MISMATCH"
+    assert port.actions == ["首页", "全部", "编辑"]
+
+
+@pytest.mark.parametrize("drift", ["old_price", "old_stock", "old_status", "focus", "missing_thumb"])
+def test_drift_stops_before_submit(tmp_path, drift):
+    port = Replay()
+    request = requests(port, "UPDATE_PRICE" if drift == "old_price" else "UPDATE_EXPOSURE")
+    if drift == "old_price":
+        port.edit[692]["name"] = port.cards[78]["name"] = "5.60"
+    elif drift == "old_stock":
+        port.edit[702]["value"] = port.edit[703]["value"] = port.cards[74]["name"] = "80"
+    elif drift == "old_status":
+        port.cards[63]["name"] = "出售中"
+    elif drift == "missing_thumb":
+        port.edit[740]["control_type"] = "PaneControl"
+    else:
+        port.failure = "focus"
+    result = execute(tmp_path, port, request)
+    assert result["status"] == "FAILED" and result["side_effect_state"] == "NOT_STARTED"
+    assert not any(action.startswith("提交:") for action in port.actions)
+
+
+def test_three_item_price_batch_preserves_verified_prefix(tmp_path):
+    class ThreeCards(Replay):
+        def open_edit(self, product):
+            self.current = parse_all(self.cards).rows.index(product)
+            self.edit[631]["name"] = product.name
+            self.edit[642]["name"] = product.grade
+            self.edit[692]["name"] = str(product.price)
+            self.edit[702]["value"] = self.edit[703]["value"] = str(product.inventory)
+            return self.read_edit()
+
+        def submit_once(self, confirmation):
+            assert confirmation == "确认"
+            self.actions.append("提交:" + confirmation)
+            self.cards[(78, 128, 180)[self.current]]["name"] = self.pending
+            if self.current == 1:
+                raise RuntimeError("lost confirmation")
+
+    port = ThreeCards()
+    result = execute(tmp_path, port, requests(port, "UPDATE_PRICE", count=3))
+    assert [i["status"] for i in result["items"]] == ["VERIFIED", "UNKNOWN", "NOT_ATTEMPTED"]
+    assert port.actions.count("提交:确认") == 2
+
+
+def test_transient_post_submit_read_failure_reconciles(tmp_path):
+    class LostRead(Replay):
+        def read_all_from_start(self):
+            if self.failure == "once":
+                self.failure = ""
+                raise RuntimeError("lost read")
+            return super().read_all_from_start()
+
+        def submit_once(self, confirmation):
+            super().submit_once(confirmation)
+            self.failure = "once"
+
+    port = LostRead()
+    request = requests(port, "UPDATE_EXPOSURE")
+    result = execute(tmp_path, port, request)
+    assert result["status"] == "UNKNOWN"
+    reconcile = build_listing_action_reconcile_request(request, result, operation_id=request["items"][0]["operation_id"])
+    readback = execute(tmp_path, port, reconcile)["items"][0]
+    assert readback["operation_result"] == "VERIFIED" and readback["actual_status"] == "offline"
+    assert port.actions.count("提交:确认修改") == 1
+
+
+def test_full_scan_does_not_project_expired_as_offline(runtime, tmp_path):
+    db = runtime.runtime
+    books = _sources(tmp_path)
+    service, _, imported = _import_candidate(db, *books)
+    _activate_candidate(service, imported, *books)
+    all_nodes = complete_list()
+    products = parse_all(all_nodes)
+    first = products.rows[0]
+    import_product_mappings(db, products, {first.digest: "SKU-001"}, actor="test")
+
+    mapped_expired = complete_list()
+    mapped_expired[63]["name"] = "已过期"
+    mapped_capture = parse_all(mapped_expired)
+    assert mapped_capture.rows[0].status == "expired"
+    full_run = acquire(runtime, child_runs(runtime, LISTING_STATUS_SCAN)[0])
+    with pytest.raises(ValueError, match="XUNMENG_NON_LISTING_STATE_PRESENT"):
+        runtime.import_products(full_run, mapped_capture, started=NOW, completed=NOW)
+
+    unmapped_expired = complete_list()
+    unmapped_expired[113]["name"] = "已过期"
+    unmapped_capture = parse_all(unmapped_expired)
+    assert unmapped_capture.rows[1].status == "expired"
+    result = runtime.import_products(full_run, unmapped_capture, started=NOW, completed=NOW)
+    assert result.item_count == len(unmapped_capture.rows) - 1
+    finish(runtime, full_run)
+
