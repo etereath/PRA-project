@@ -153,6 +153,9 @@ class XunmengWritePort(Protocol):
     def set_edit_value(self, nodes, index, text: str) -> None:
         """Set only this EditControl, checking that its capture still identifies it."""
         ...
+    def confirm_price_dialog(self) -> None:
+        """Click the layer-2 price modal '确认' button to stage the price onto the edit form."""
+        ...
     def prepare_listing_confirmation(self, product: Product, action: str) -> None:
         """Leave edit without saving; bind the action prompt to this unique card."""
         ...
@@ -612,6 +615,15 @@ class LiveXunmengWritePort:
         else:
             self._edit = replace(self._edit, inventory=int(text))
 
+    def confirm_price_dialog(self):
+        """Stage the layer-2 supply-price modal onto the edit form without saving to server."""
+        tree, index = self._confirmation("确认")
+        self._click(tree, index)
+        self._wait(self._closed_price)
+        self._price_open = False
+        if self._price is not None:
+            self._edit = replace(self._edit, price=self._price)
+
     def prepare_listing_confirmation(self, product, action):
         if action not in {"上架", "下架"}:
             raise UiaExecutionError("XUNMENG_CARD_ACTION_UNCONFIRMED")
@@ -732,6 +744,7 @@ def _stage_price(port, nodes, price):
         raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH") from None
     if parsed_val != price:
         raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH")
+    port.confirm_price_dialog()
 
 
 def _read(port, item, *, legacy=False, preflight=False):
@@ -854,7 +867,7 @@ def _handle_inner(action, port_factory, ctx, item):
         raise UiaExecutionError("XUNMENG_EDIT_CHANGED")
     if action == "UPDATE_PRICE":
         _stage_price(port, nodes, target[1])
-        confirmation = "确认"
+        confirmation = "确认修改"
     elif action == "UPDATE_EXPOSURE":
         tree = Tree(nodes)
         index = _input_index(tree, tree.branch(_form_row(tree, "可售数量")), "XUNMENG_INVENTORY_INPUT_UNCONFIRMED")
@@ -865,7 +878,7 @@ def _handle_inner(action, port_factory, ctx, item):
     staged = inspect_edit(port.read_edit())
     _require_auto_relist_off(staged, ctx)
     if (staged.name, staged.grade, staged.switches, staged.price, staged.inventory) != (
-            edit.name, edit.grade, edit.switches, row.price, target[2]):
+            edit.name, edit.grade, edit.switches, target[1], target[2]):
         raise UiaExecutionError("XUNMENG_STAGED_FORM_MISMATCH")
     if action in {"SET_OFFLINE", "SET_ONLINE"}:
         port.prepare_listing_confirmation(row, confirmation)

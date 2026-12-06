@@ -354,8 +354,9 @@ class JinchengDesktop(ReadOnlyDesktop):
 
     def restore_workbench(self):
         # Give the reserved cleanup interval to page reads, even after the
-        # round itself reached its read deadline.
-        self.deadline = time.monotonic() + 6
+        # round itself reached its read deadline; a populated product list takes
+        # ~2-3s per UIA capture, so 6s is too tight for 3 captures + navigation.
+        self.deadline = max(self.deadline, time.monotonic() + 25)
         nodes = self.nodes()
         if any(node.visible and node.name == "选择器" for node in nodes):
             self._picker_action(nodes, "取消")

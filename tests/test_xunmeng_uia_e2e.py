@@ -484,6 +484,10 @@ class Replay:
             self.actions.append("可售数量")
             self.edit[702]["value"] = self.edit[703]["value"] = text
 
+    def confirm_price_dialog(self):
+        self.actions.append("弹层确认")
+        self.edit[692]["name"] = self.pending
+
     def prepare_listing_confirmation(self, product, action):
         assert product.digest == parse_all(self.cards).rows[0].digest
         self.actions.append(action)
@@ -495,9 +499,8 @@ class Replay:
 
     def submit_once(self, confirmation):
         self.actions.append("提交:" + confirmation)
-        if confirmation == "确认":
-            self.cards[78]["name"] = self.edit[692]["name"] = self.pending
-        elif confirmation == "确认修改":
+        if confirmation == "确认修改":
+            self.cards[78]["name"] = self.edit[692]["name"]
             self.cards[74]["name"] = self.edit[702]["value"]
         if confirmation in {"上架", "下架"} or self.failure == "relist":
             self.cards[63]["name"] = "已下架" if confirmation == "下架" else "出售中"
@@ -575,8 +578,8 @@ def test_restock_then_separate_online_price_and_offline(tmp_path):
         item, = result["items"]
         assert (item.get("operation_result") or item.get("status")) == "VERIFIED", result
         assert (item["actual_inventory"], item["actual_status"]) == (160, expected)
-    assert [s for s in port.actions if s.startswith("提交:")] == ["提交:确认修改", "提交:上架", "提交:确认", "提交:下架"]
-    assert port.actions.count("供货价") == 1 and port.actions.count("元/扎") == 1
+    assert [s for s in port.actions if s.startswith("提交:")] == ["提交:确认修改", "提交:上架", "提交:确认修改", "提交:下架"]
+    assert port.actions.count("供货价") == 1 and port.actions.count("元/扎") == 1 and port.actions.count("弹层确认") == 1
     assert not {"排首位", "有优势"} & set(port.actions)
     assert parse_all(port.cards).rows[0].price == inspect_edit(port.edit).price
     assert str(inspect_edit(port.edit).price) == "4.30"
@@ -647,7 +650,7 @@ def test_three_item_price_batch_preserves_verified_prefix(tmp_path):
             return self.read_edit()
 
         def submit_once(self, confirmation):
-            assert confirmation == "确认"
+            assert confirmation == "确认修改"
             self.actions.append("提交:" + confirmation)
             self.cards[(78, 128, 180)[self.current]]["name"] = self.pending
             if self.current == 1:
@@ -656,7 +659,7 @@ def test_three_item_price_batch_preserves_verified_prefix(tmp_path):
     port = ThreeCards()
     result = execute(tmp_path, port, requests(port, "UPDATE_PRICE", count=3))
     assert [i["status"] for i in result["items"]] == ["VERIFIED", "UNKNOWN", "NOT_ATTEMPTED"]
-    assert port.actions.count("提交:确认") == 2
+    assert port.actions.count("提交:确认修改") == 2
 
 
 def test_transient_post_submit_read_failure_reconciles(tmp_path):
