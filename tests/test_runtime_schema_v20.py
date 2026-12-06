@@ -13,7 +13,7 @@ def _v19(tmp_path):
     with closing(runtime.connect_write()) as connection, connection:
         connection.execute("DROP TABLE daily_supply_revisions")
         connection.execute("ALTER TABLE order_observation_items DROP COLUMN purchase_sequence")
-        connection.execute("DELETE FROM runtime_schema_migrations WHERE schema_version=20")
+        connection.execute("DELETE FROM runtime_schema_migrations WHERE schema_version>=20")
         connection.execute("UPDATE inventory_authority_state SET version=7")
     return runtime
 

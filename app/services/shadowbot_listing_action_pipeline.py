@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -22,8 +22,9 @@ from app.emergency_offline_fence import (
     has_emergency_final_click_fence_won,
     revalidate_emergency_offline_facts,
 )
-from app.enums import TaskActionType, TaskOriginType, TaskStatus
+from app.enums import TaskOriginType, TaskStatus
 from app.exceptions import ValidationError
+from app.repositories.execution_continuation_repository import digest_json
 from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services.listing_automation_gate import (
     evaluate_automation_gate,
@@ -38,10 +39,12 @@ from app.services.shadowbot_executor import (
     ShadowBotStartBoundaryError,
     ShadowBotStartResult,
 )
+from app.services.shadowbot_commit_batch import load_identity_mapping
 from app.services.shadowbot_listing_action_contract import (
     build_listing_action_manifest,
     build_listing_action_reconcile_request,
     build_listing_action_request,
+    compute_listing_instruction_hash,
     compute_listing_item_payload_hash,
     required_development_confirmation,
     validate_listing_action_request,
@@ -60,6 +63,7 @@ from app.services.runtime_master_data import RuntimeMasterDataProvider
 from app.shadowbot_contract_primitives import canonical_positive_price
 from app.shadowbot_listing_contract import (
     V5_GATE_SUMMARY_SCHEMA_VERSION,
+    V5_WRITE_ACTION_TYPES,
     canonical_nonnegative_inventory,
     derive_v5_batch_semantics,
     v5_result_counts,
@@ -67,29 +71,6 @@ from app.shadowbot_listing_contract import (
 from app.task_dispatch_priority import (
     assert_selected_tasks_have_dispatch_priority,
 )
-
-
-def load_identity_mapping(mapping_path: Path) -> dict[str, dict[str, str]]:
-    """Load the active SKU-to-page mapping with explicit UTF-8 decoding."""
-
-    try:
-        payload = json.loads(Path(mapping_path).read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise ValidationError("商品身份映射文件无法读取。") from exc
-    mappings: dict[str, dict[str, str]] = {}
-    for raw in payload.get("mappings") or []:
-        if str(raw.get("status") or "active").strip().lower() != "active":
-            continue
-        sku = str(raw.get("internal_sku") or "").strip().upper()
-        if not sku or sku in mappings:
-            raise ValidationError("商品身份映射存在空 SKU 或重复 SKU。")
-        mappings[sku] = {
-            "expected_product_name": str(
-                raw.get("expected_product_name") or ""
-            ).strip(),
-            "expected_grade": str(raw.get("expected_grade") or "").strip(),
-        }
-    return mappings
 
 
 def propose_listing_action_batch(
@@ -120,10 +101,7 @@ def propose_listing_action_batch(
             raise ValidationError("任务不存在：" + str(task_id))
         if task.task_status is not TaskStatus.PENDING:
             raise ValidationError("任务不是 pending：" + task.task_id)
-        if task.action_type not in {
-            TaskActionType.SET_ONLINE,
-            TaskActionType.SET_OFFLINE,
-        }:
+        if task.action_type.value not in V5_WRITE_ACTION_TYPES:
             raise ValidationError("任务不是上下架动作：" + task.task_id)
         if task.expires_at is None or _as_utc(task.expires_at) <= now:
             raise ValidationError("任务已经过期：" + task.task_id)
@@ -155,6 +133,18 @@ def propose_listing_action_batch(
                 )
             item["target_price"] = f"{Decimal(task.target_price):.2f}"
             item["target_inventory"] = int(task.target_inventory)
+        elif current_action == "update_exposure":
+            with closing(repository.connect_read()) as connection:
+                context = _latest_listing_context(
+                    connection, platform_name=platform_name, internal_sku=task.internal_sku,
+                    action_type=current_action,
+                )
+            if not context["snapshot_valid"]:
+                raise ValidationError("可售量更新需要有效的平台商品快照。")
+            status = context["online_status"]
+            item.update(expected_old_status=status, target_status=status,
+                        expected_old_inventory=context["observed_inventory"],
+                        target_inventory=task.target_inventory)
         tasks.append(item)
 
     with closing(repository.connect_read()) as connection:
@@ -163,11 +153,11 @@ def propose_listing_action_batch(
             selected_task_ids=[task.task_id for task in source_tasks],
             platform_name=platform_name,
         )
-    RuntimeMasterDataProvider(
+    mapping_path = RuntimeMasterDataProvider(
         repository,
         configured_account_id=os.environ.get("PRA_ACCOUNT_ID", ""),
-    ).ensure_shadowbot_locator(mapping_path)
-    mapping = load_identity_mapping(mapping_path)
+    ).ensure_shadowbot_locator(mapping_path, platform_name=platform_name)
+    mapping = load_identity_mapping(mapping_path, expected_platform_name=platform_name)
     manifest = build_listing_action_manifest(
         batch_id=batch_id,
         action_type=action_type,
@@ -308,7 +298,9 @@ def publish_listing_action_batch(
     confirmation_text: str = "",
     confirmed_by: str = "",
     execution_attempt_id: str | None = None,
-    window_title: str = "蚂蚁花团供应商",
+    window_title: str | None = None,
+    executor_kind: str | None = None,
+    authorization_batch_id: str = "",
     capture_evidence: bool = False,
     fault_injection: str = "",
     fault_injection_item_ordinal: int | None = None,
@@ -316,6 +308,8 @@ def publish_listing_action_batch(
     """Create the COMMIT ledger and publish exactly one immutable request."""
 
     manifest = dict(proposal["manifest"])
+    if manifest["action_type"] == "update_exposure" and executor_kind != "WINDOWS_UIA":
+        raise ValidationError("可售量更新需要 WINDOWS_UIA 执行器。")
     if not proposal.get("publishable"):
         raise ValidationError("批次门禁未通过，不得创建 COMMIT。")
     _assert_queue_ready_for_publication(runner)
@@ -352,7 +346,8 @@ def publish_listing_action_batch(
         batch_operation_id=batch_operation_id,
         confirmation_text=confirmation_text,
         confirmed_by=confirmed_by,
-        window_title=window_title,
+        window_title=window_title or manifest["platform_name"],
+        **({"executor_kind": executor_kind} if executor_kind is not None else {}),
         capture_evidence=capture_evidence,
         fault_injection=fault_injection,
         fault_injection_item_ordinal=fault_injection_item_ordinal,
@@ -362,6 +357,7 @@ def publish_listing_action_batch(
     _persist_prepared_write_batch(
         repository,
         request,
+        authorization_batch_id=authorization_batch_id,
         corrective_authorizations=proposal.get(
             "corrective_authorizations",
             [],
@@ -392,7 +388,7 @@ def import_listing_action_result(
         request=request,
         request_file_sha256=str(result.get("request_file_sha256") or ""),
     )
-    if request["action_type"] not in {"set_online", "set_offline"}:
+    if request["action_type"] not in V5_WRITE_ACTION_TYPES:
         raise ValidationError("写结果导入器不接受 SYNC_STATUS。")
     if str(request.get("execution_mode") or "").upper() == "RECONCILE":
         return _import_listing_action_reconcile_result(
@@ -1492,6 +1488,7 @@ def _persist_prepared_write_batch(
     repository: SQLiteRuntimeRepository,
     request: dict[str, Any],
     *,
+    authorization_batch_id: str = "",
     corrective_authorizations: list[dict[str, str]] | None = None,
 ) -> None:
     now_value = datetime.now(UTC)
@@ -1499,6 +1496,28 @@ def _persist_prepared_write_batch(
     connection = repository.connect_write()
     try:
         connection.execute("BEGIN IMMEDIATE")
+        authorization = connection.execute(
+            "SELECT * FROM execution_continuations WHERE batch_id=?", (request["batch_id"],)
+        ).fetchone()
+        if authorization_batch_id or authorization is not None:
+            if (authorization is None or authorization["closed_at"] is not None
+                    or authorization_batch_id != request["batch_id"]):
+                raise ValidationError("缺少有效的持久执行授权。")
+            envelope = json.loads(authorization["envelope_json"])
+            registry = connection.execute(
+                "SELECT batch_type, contract_version, platform_name FROM shadowbot_batch_registry WHERE batch_id=?",
+                (request["batch_id"],),
+            ).fetchone()
+            if (registry is None or tuple(registry) != (request["action_type"], 5, request["platform_name"])
+                    or digest_json(envelope) != authorization["envelope_sha256"]
+                    or envelope["manifest"]["manifest_sha256"] != request["manifest_sha256"]
+                    or envelope["context"]["execution_profile"] != request["execution_profile"]
+                    or envelope["context"].get("executor_kind") != request.get("executor_kind")
+                    or envelope["context"]["applet_uri_sha256"] != digest_json(request["applet_uri"])):
+                raise ValidationError("持久授权与待发布平台批次不一致。")
+            request["expires_at"] = min(request["expires_at"], envelope["expires_at"])
+            request["instruction_hash"] = compute_listing_instruction_hash(request)
+            validate_listing_action_request(request)
         if has_active_automation_ui_run(connection, now=now_value):
             raise ValidationError(
                 "Automation UI 扫描正在运行，当前不能获取平台写锁。"
@@ -1565,7 +1584,18 @@ def _persist_prepared_write_batch(
                         "task_expires_at": current_expires_at.isoformat(),
                     }
                 )
-                if current_target_status != expected_target_status:
+                if current_action == "update_exposure":
+                    context = _latest_listing_context(
+                        connection, platform_name=request["platform_name"], internal_sku=item["internal_sku"],
+                        action_type=current_action,
+                    )
+                    if (not context["snapshot_valid"] or context["observed_inventory"] != item["expected_old_inventory"]
+                            or context["online_status"] != item["expected_old_status"]
+                            or current_target_status or task["target_price"] is not None):
+                        raise ValueError("exposure precondition changed")
+                    current_item.update(expected_old_status=context["online_status"], target_status=context["online_status"],
+                                        target_inventory=task["target_inventory"])
+                elif current_target_status != expected_target_status:
                     raise ValueError("task target status changed")
                 if current_action == "set_online":
                     current_item["target_price"] = canonical_positive_price(
@@ -1577,7 +1607,7 @@ def _persist_prepared_write_batch(
                             task["target_inventory"]
                         )
                     )
-                else:
+                elif current_action == "set_offline":
                     if (
                         task["target_price"] is not None
                         or task["target_inventory"] is not None
@@ -1656,19 +1686,13 @@ def _persist_prepared_write_batch(
             ],
             platform_name=request["platform_name"],
         )
-        connection.execute(
-            """
-            INSERT INTO shadowbot_batch_registry(
-                batch_id, batch_type, contract_version, platform_name, created_at
-            ) VALUES (?, ?, 5, ?, ?)
-            """,
-            (
-                request["batch_id"],
-                request["action_type"],
-                request["platform_name"],
-                now,
-            ),
-        )
+        if authorization is None:
+            connection.execute(
+                """INSERT INTO shadowbot_batch_registry(
+                    batch_id, batch_type, contract_version, platform_name, created_at
+                ) VALUES (?, ?, 5, ?, ?)""",
+                (request["batch_id"], request["action_type"], request["platform_name"], now),
+            )
         connection.execute(
             """
             INSERT INTO shadowbot_listing_action_batches(
@@ -1694,6 +1718,8 @@ def _persist_prepared_write_batch(
         for item in request["items"]:
             approved = {
                 "action_type": request["action_type"],
+                **({"expected_old_inventory": item["expected_old_inventory"]}
+                   if request["action_type"] == "update_exposure" else {}),
                 "expected_old_status": item["expected_old_status"],
                 "target_status": item["target_status"],
                 "target_price": item.get("target_price"),
@@ -2055,7 +2081,7 @@ def _latest_listing_context(
                item.listing_location, item.online_occurrences,
                item.online_observed_price, item.online_observed_inventory,
                item.waiting_observed_price, item.waiting_observed_inventory,
-               status.online_status, status.last_listing_change_at
+               status.online_status, status.last_listing_change_at, status.platform_stock_qty
         FROM listing_sync_snapshot_items AS item
         JOIN listing_sync_snapshots AS snapshot
           ON snapshot.snapshot_id = item.snapshot_id
@@ -2089,6 +2115,13 @@ def _latest_listing_context(
         or scan_started >= _parse_aware(last_change_text)
     )
     location = str(row["listing_location"])
+    if action_type == "update_exposure":
+        prefix = "waiting" if location == "waiting_only" else "online"
+        snapshot_valid = (
+            snapshot_valid and timedelta(0) <= datetime.now(UTC) - scan_started <= timedelta(minutes=30)
+            and (location, row["online_status"]) in {("online_only", "online"), ("waiting_only", "offline")}
+            and row[f"{prefix}_observed_inventory"] == row["platform_stock_qty"]
+        )
     if not snapshot_valid:
         return {
             "snapshot_id": str(row["snapshot_id"]),
@@ -2346,6 +2379,18 @@ def _project_verified_listing(
     action = request["action_type"]
     target_status = "online" if action == "set_online" else "offline"
     changed_at = str(output.get("action_clicked_at") or now)
+    if action == "update_exposure":
+        connection.execute(
+            """UPDATE listing_status SET platform_stock_qty=?, inventory_observed_at=?,
+               inventory_source='UPDATE_EXPOSURE_POSTCHECK', inventory_source_attempt_id=?,
+               last_listing_change_at=?, last_listing_operation_id=?, updated_at=?
+               WHERE platform_name=? AND internal_sku=? AND
+               (inventory_observed_at IS NULL OR julianday(inventory_observed_at) <= julianday(?))""",
+            (output["actual_inventory"], output["readback_observed_at"], request_item["item_execution_attempt_id"],
+             changed_at, request_item["operation_id"], now, request["platform_name"], request_item["internal_sku"],
+             output["readback_observed_at"]),
+        )
+        return
     if action == "set_online":
         connection.execute(
             """

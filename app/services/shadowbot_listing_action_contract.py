@@ -63,6 +63,7 @@ _WRITE_ITEM_INPUT_FIELDS = frozenset(
     {
         "source_task_id",
         "internal_sku",
+        "expected_old_inventory",
         "expected_old_status",
         "target_status",
         "target_price",
@@ -77,7 +78,9 @@ _WRITE_ITEM_FIELDS = frozenset(
         "internal_sku",
         "expected_product_name",
         "expected_grade",
+        "platform_product_identity_digest",
         "action_type",
+        "expected_old_inventory",
         "expected_old_status",
         "target_status",
         "target_price",
@@ -124,7 +127,7 @@ def build_listing_action_manifest(
         )
         execution_mode = "COMMIT"
         scan_scope = (
-            "online_and_waiting" if action == "set_online" else "online"
+            "online_and_waiting" if action in {"set_online", "update_exposure"} else "online"
         )
     manifest = {
         "schema_version": V5_MANIFEST_SCHEMA_VERSION,
@@ -184,7 +187,7 @@ def validate_listing_action_manifest(manifest: dict[str, Any]) -> None:
     )
     expected_scope = (
         "online_and_waiting"
-        if action in {"set_online", "sync_status"}
+        if action in {"set_online", "sync_status", "update_exposure"}
         else "online"
     )
     if manifest.get("scan_scope") != expected_scope:
@@ -584,7 +587,7 @@ def validate_listing_action_request(
         raise ValidationError("LISTING_ACTION_EXECUTION_MODE_INVALID")
     expected_scope = (
         "online_and_waiting"
-        if action in {"set_online", "sync_status"}
+        if action in {"set_online", "sync_status", "update_exposure"}
         else "online"
     )
     if request.get("scan_scope") != expected_scope:
@@ -855,6 +858,7 @@ def build_listing_action_phase(
                     "observed_inventory_after_detail_save",
                     "actual_price",
                     "actual_inventory",
+                    *(("actual_status",) if request.get("action_type") == "update_exposure" else ()),
                     "detail_save_clicked_at",
                     "action_clicked_at",
                     "readback_observed_at",
@@ -1133,6 +1137,7 @@ def build_listing_action_recovery_result(
             "observed_inventory_after_detail_save",
             "actual_price",
             "actual_inventory",
+            "actual_status",
             "detail_save_clicked_at",
             "action_clicked_at",
             "readback_observed_at",
@@ -1474,7 +1479,7 @@ def validate_listing_anomaly(anomaly: dict[str, Any]) -> None:
         or not blocked_actions
         or any(
             str(action or "").strip().lower()
-            not in {"update_price", "set_online", "set_offline"}
+            not in V5_WRITE_ACTION_TYPES | {"update_price"}
             for action in blocked_actions
         )
     ):
@@ -1520,6 +1525,23 @@ def validate_listing_anomaly(anomaly: dict[str, Any]) -> None:
 
 def required_development_confirmation(batch_id: str, item_count: int) -> str:
     return f"确认授权批次 {batch_id} 以上{item_count}项真实COMMIT"
+
+
+def _status_pair(action_type, observed_status):
+    if action_type == "update_exposure":
+        if observed_status not in {"online", "offline"}:
+            raise ValidationError("缺少可售量变更前的上下架状态。")
+        return observed_status, observed_status
+    return ("offline", "online") if action_type == "set_online" else ("online", "offline")
+
+
+def _exposure_quantities(item):
+    if item.get("target_price") is not None:
+        raise ValidationError("可售量更新不能携带价格。")
+    values = {key: item.get(key) for key in ("expected_old_inventory", "target_inventory")}
+    if any(type(value) is not int or value < 0 for value in values.values()):
+        raise ValidationError("可售量更新必须绑定原可售量及非负整数目标值。")
+    return values
 
 
 def _build_write_items(
@@ -1578,11 +1600,7 @@ def _build_write_items(
             raw.get("target_status"),
             "target_status",
         ).lower()
-        expected_pair = (
-            ("offline", "online")
-            if action_type == "set_online"
-            else ("online", "offline")
-        )
+        expected_pair = _status_pair(action_type, expected_old_status)
         if (expected_old_status, target_status) != expected_pair:
             raise ValidationError("v5 动作与上下架状态条件不匹配。")
         expires_at = _required_value(raw.get("expires_at"), "expires_at")
@@ -1599,7 +1617,13 @@ def _build_write_items(
             "target_inventory": None,
             "task_expires_at": expires_at,
         }
-        if action_type == "set_online":
+        if identity.get("platform_product_identity_digest"):
+            item["platform_product_identity_digest"] = identity["platform_product_identity_digest"]
+        if action_type != "update_exposure" and "expected_old_inventory" in raw:
+            raise ValidationError("此动作不接受 expected_old_inventory。")
+        if action_type == "update_exposure":
+            item.update(_exposure_quantities(raw))
+        elif action_type == "set_online":
             try:
                 item["target_price"] = canonical_positive_price(
                     raw.get("target_price"),
@@ -1692,17 +1716,19 @@ def _validate_write_items(
             raise ValidationError("internal_sku 必须使用规范大写格式。")
         if item.get("action_type") != action_type:
             raise ValidationError("一个 v5 批次只能包含一种动作。")
-        expected_pair = (
-            ("offline", "online")
-            if action_type == "set_online"
-            else ("online", "offline")
-        )
+        if "platform_product_identity_digest" in item and not _SHA256_RE.fullmatch(str(item["platform_product_identity_digest"])):
+            raise ValidationError("平台商品身份摘要无效。")
+        expected_pair = _status_pair(action_type, item.get("expected_old_status"))
         if (
             item.get("expected_old_status"),
             item.get("target_status"),
         ) != expected_pair:
             raise ValidationError("v5 item 状态条件与动作不匹配。")
-        if action_type == "set_online":
+        if action_type != "update_exposure" and "expected_old_inventory" in item:
+            raise ValidationError("此动作不接受 expected_old_inventory。")
+        if action_type == "update_exposure":
+            _exposure_quantities(item)
+        elif action_type == "set_online":
             try:
                 canonical_positive_price(
                     item.get("target_price"),
@@ -1884,6 +1910,18 @@ def _validate_snapshot_item(item: Any) -> None:
             raise ValidationError(page + " 不存在时不得携带页面观察值。")
 
 
+def validate_exposure_readback(expected, output):
+    if expected.get("action_type") != "update_exposure" or output.get("operation_result") not in {
+        "VERIFIED", "ALREADY_APPLIED"
+    }:
+        return
+    if (type(output.get("actual_inventory")) is not int
+            or output["actual_inventory"] != expected["target_inventory"]
+            or output.get("actual_status") != expected["target_status"]):
+        raise ValidationError("可售量或上下架状态回读与授权目标不一致。")
+    _aware_datetime(output.get("readback_observed_at"), "readback_observed_at")
+
+
 def _validate_result_item_bindings(
     result_items: Any,
     request_items: Any,
@@ -1915,6 +1953,7 @@ def _validate_result_item_bindings(
         if expected is None or operation_id in seen_operations:
             raise ValidationError("LISTING_ACTION_RESULT_ITEM_BINDING_INVALID")
         seen_operations.add(operation_id)
+        validate_exposure_readback(expected, item)
         if any(
             str(item.get(name) or "") != str(expected.get(name) or "")
             for name in binding_fields
@@ -1957,11 +1996,15 @@ def _item_payload(platform_name: str, item: Mapping[str, Any]) -> dict[str, Any]
         "internal_sku": item.get("internal_sku"),
         "expected_product_name": item.get("expected_product_name"),
         "expected_grade": item.get("expected_grade"),
+        **({"platform_product_identity_digest": item["platform_product_identity_digest"]}
+           if "platform_product_identity_digest" in item else {}),
         "action_type": item.get("action_type"),
         "expected_old_status": item.get("expected_old_status"),
         "target_status": item.get("target_status"),
         "target_price": item.get("target_price"),
         "target_inventory": item.get("target_inventory"),
+        **({"expected_old_inventory": item["expected_old_inventory"]}
+           if item.get("action_type") == "update_exposure" else {}),
         "task_expires_at": item.get("task_expires_at"),
     }
 

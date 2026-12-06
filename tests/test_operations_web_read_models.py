@@ -428,6 +428,12 @@ def test_closed_failed_price_execution_keeps_pending_task_with_human_responsibil
     timestamp = FIXED_NOW.isoformat()
     with repository.connect_write() as connection, connection:
         connection.execute(
+            """INSERT INTO shadowbot_batch_registry(
+                   batch_id, batch_type, contract_version, platform_name, created_at
+               ) VALUES (?, 'update_price', 4, ?, ?)""",
+            ("BATCH-PRICE-RETRY", task.platform_name, timestamp),
+        )
+        connection.execute(
             """INSERT INTO shadowbot_commit_batches(
                    batch_id, contract_version, execution_profile, platform_name,
                    manifest_sha256, status, created_at, updated_at

@@ -1,4 +1,4 @@
-"""Durable authorization attached to the existing v4 batch, never to PREPARED alone."""
+"""Durable execution authorizations for price and listing batches."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from app.exceptions import ValidationError
 SCHEMA_V18_SQL = (
     """
     CREATE TABLE IF NOT EXISTS execution_continuations (
-        batch_id TEXT PRIMARY KEY REFERENCES shadowbot_commit_batches(batch_id),
+        batch_id TEXT PRIMARY KEY REFERENCES shadowbot_batch_registry(batch_id),
         principal_subject TEXT NOT NULL,
         idempotency_hash TEXT NOT NULL,
         envelope_sha256 TEXT NOT NULL,
@@ -63,12 +63,25 @@ class ExecutionContinuationRepository:
         batch_id = envelope['batch_id']
         with closing(self.runtime.connect_write()) as connection, connection:
             connection.execute('BEGIN IMMEDIATE')
-            batch = connection.execute(
-                'SELECT * FROM shadowbot_commit_batches WHERE batch_id = ?', (batch_id,),
-            ).fetchone()
-            if (batch is None or batch['status'] != 'PREPARED'
-                    or batch['manifest_sha256'] != envelope['manifest']['manifest_sha256']):
-                raise ValidationError('Authorization batch changed before acceptance')
+            if envelope['facts']['action_type'] == 'update_price':
+                batch = connection.execute(
+                    'SELECT * FROM shadowbot_commit_batches WHERE batch_id = ?', (batch_id,),
+                ).fetchone()
+                if (batch is None or batch['status'] != 'PREPARED'
+                        or batch['manifest_sha256'] != envelope['manifest']['manifest_sha256']):
+                    raise ValidationError('Authorization batch changed before acceptance')
+            else:
+                manifest = envelope['manifest']
+                if (manifest['batch_id'] != batch_id
+                        or manifest['platform_name'] != envelope['facts']['platform_name']
+                        or manifest['action_type'] != envelope['facts']['action_type']
+                        or sorted(i['source_task_id'] for i in manifest['items']) != sorted(envelope['task_ids'])):
+                    raise ValidationError('Listing proposal does not match authorization')
+                connection.execute(
+                    'INSERT INTO shadowbot_batch_registry '
+                    '(batch_id, batch_type, contract_version, platform_name, created_at) VALUES (?, ?, 5, ?, ?)',
+                    (batch_id, manifest['action_type'], manifest['platform_name'], now.isoformat()),
+                )
             if datetime.fromisoformat(envelope['expires_at']) <= now:
                 raise ValidationError('Authorization expired before acceptance')
             authorization_items = {
@@ -98,8 +111,8 @@ class ExecutionContinuationRepository:
                     raise ValidationError('Task changed before acceptance')
                 active = connection.execute(
                     """SELECT 1 FROM execution_continuations c
-                       JOIN shadowbot_commit_batch_items i ON i.batch_id = c.batch_id
-                       WHERE i.source_task_id = ? AND c.closed_at IS NULL""",
+                       JOIN json_each(c.envelope_json, '$.task_ids') i
+                       WHERE i.value = ? AND c.closed_at IS NULL""",
                     (fact['task_id'],),
                 ).fetchone()
                 if active:
@@ -158,8 +171,8 @@ class ExecutionContinuationRepository:
             if changed and task_status:
                 for row in connection.execute(
                     'SELECT t.task_id, t.task_status FROM tasks t '
-                    'JOIN shadowbot_commit_batch_items i ON i.source_task_id = t.task_id '
-                    'WHERE i.batch_id = ?', (batch_id,),
+                    "JOIN execution_continuations c ON c.batch_id = ? "
+                    "JOIN json_each(c.envelope_json, '$.task_ids') i ON i.value = t.task_id", (batch_id,),
                 ).fetchall():
                     if row['task_status'] != 'pending':
                         continue

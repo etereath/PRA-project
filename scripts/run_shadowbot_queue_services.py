@@ -40,7 +40,9 @@ from app.services.shadowbot_queue import (  # noqa: E402
     ShadowBotResultImporter,
 )
 from app.services.task_execution_coordinator import TaskExecutionCoordinator  # noqa: E402
-from app.services.execution_authorization import ExecutionAuthorizationApplicationService  # noqa: E402
+from app.services.execution_authorization import (  # noqa: E402
+    ExecutionAuthorizationApplicationService, executor_kind_from_environment,
+)
 from app.operations_web.auth import PrincipalCapabilityBackend  # noqa: E402
 
 
@@ -191,6 +193,7 @@ def build_execution_coordinator(
         shadowbot_identity_mapping=Path(os.environ.get('PRA_SHADOWBOT_IDENTITY_MAPPING')
                                        or PROJECT_ROOT / 'shadowbot/test2/product_identity_mapping.json'),
         queue_root=queue_dir, applet_uri=os.environ.get('SHADOWBOT_APPLET_URI', ''),
+        executor_kind=executor_kind_from_environment(os.environ),
         execution_profile=profile,
         configured_account_id=configured_account_id,
         current_sales_expected_cadence=runtime_sales_cadence(repository, current_sales_cadence_from_environment()),
@@ -205,12 +208,13 @@ def main() -> int:
     args = build_parser().parse_args()
     try:
         resolve_execution_profile()
+        executor_kind_from_environment(os.environ)
     except ValueError as exc:
         print(
             json.dumps(
                 {
                     "status": "CONFIGURATION_ERROR",
-                    "error_code": "INVALID_PRA_ENV",
+                    "error_code": "INVALID_EXECUTOR_KIND" if str(exc) == "INVALID_EXECUTOR_KIND" else "INVALID_PRA_ENV",
                     "error_message": str(exc),
                 },
                 ensure_ascii=False,

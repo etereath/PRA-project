@@ -6,16 +6,17 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Mapping
 
-from app.emergency_offline_fence import open_review_context, review_block_reasons
+from app.emergency_offline_fence import open_review_context as open_review_context, review_block_reasons
 from app.shadowbot_listing_contract import (
     V5_GATE_DECISIONS,
     V5_GATE_PHASES,
     V5_LISTING_LOCATIONS,
     V5_WRITE_LOCK_STATUSES,
+    V5_WRITE_ACTION_TYPES,
 )
 
 
-_WRITABLE_ACTIONS = frozenset({"update_price", "set_online", "set_offline"})
+_WRITABLE_ACTIONS = V5_WRITE_ACTION_TYPES | {"update_price"}
 _ANOMALOUS_LOCATIONS = frozenset({"both", "neither", "ambiguous"})
 
 
@@ -93,6 +94,14 @@ def evaluate_automation_gate(
         if str(online_status or "").strip().lower() != "online":
             return _blocked(action, sku, phase, ["EXPECTED_ONLINE_ONLY"])
         return _allowed("EXECUTE", action, sku, phase)
+
+    if action == "update_exposure":
+        if not snapshot_valid:
+            return _blocked(action, sku, phase, ["FRESH_SYNC_REQUIRED"])
+        if any(type(qty) is not int or qty < 0 for qty in (target_inventory, observed_inventory)):
+            return _blocked(action, sku, phase, ["INVALID_PLATFORM_INVENTORY"])
+        decision = "ALREADY_APPLIED" if observed_inventory == target_inventory else "EXECUTE"
+        return _allowed(decision, action, sku, phase)
 
     if action == "set_offline":
         online_scan_usable = online_scan_complete and historical_snapshot_usable

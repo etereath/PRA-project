@@ -26,8 +26,8 @@ V5_SNAPSHOT_SCHEMA_VERSION = "shadowbot-listing-sync-snapshot-1.0"
 V5_ANOMALY_SCHEMA_VERSION = "shadowbot-listing-anomaly-1.0"
 V5_GATE_SUMMARY_SCHEMA_VERSION = "shadowbot-listing-action-gate-summary-1.0"
 
-V5_ACTION_TYPES = frozenset({"set_online", "set_offline", "sync_status"})
-V5_WRITE_ACTION_TYPES = frozenset({"set_online", "set_offline"})
+V5_WRITE_ACTION_TYPES = frozenset({"set_online", "set_offline", "update_exposure"})
+V5_ACTION_TYPES = V5_WRITE_ACTION_TYPES | {"sync_status"}
 V5_DEVELOPMENT_FAULT_INJECTIONS = frozenset(
     {"AFTER_ACTION_CLICK_UNKNOWN"}
 )

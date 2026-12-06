@@ -836,6 +836,7 @@ def _seed_listing_context(
     mapping_path.write_text(
         json.dumps(
             {
+                "platform_name": "platform",
                 "mapping_version": "mapping-v1",
                 "mappings": [
                     {

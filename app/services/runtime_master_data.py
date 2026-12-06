@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from uuid import uuid4
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -160,7 +161,13 @@ class RuntimeMasterDataProvider:
                 mapping_snapshot_sha256=digest,
             )
 
-    def ensure_shadowbot_locator(self, path: Path) -> Path:
+    def execution_snapshot(self) -> RuntimeMasterDataSnapshot:
+        """Read all controlled platforms for manual decisions and authorization."""
+        if self.authority_state().authority_mode == "DB_AUTHORITY":
+            return self.snapshot(account_id="")
+        return self.snapshot()
+
+    def ensure_shadowbot_locator(self, path: Path, *, platform_name: str | None = None) -> Path:
         """Materialize a generation-bound locator; it is never an authority."""
 
         target = Path(path)
@@ -175,11 +182,16 @@ class RuntimeMasterDataProvider:
             raise RuntimeMasterDataError(
                 "Runtime-derived ShadowBot locator must use a .json target."
             )
-        snapshot = self.mapping_snapshot()
+        snapshot = self.mapping_snapshot(account_id="" if platform_name is not None else None)
+        if platform_name is not None:
+            platform_key = hashlib.sha256(platform_name.encode("utf-8")).hexdigest()
+            target = self.runtime.db_path.with_name(self.runtime.db_path.name + ".locators") / f"{platform_key}.json"
         mappings: list[dict[str, str]] = []
         seen_skus: set[str] = set()
         platforms: set[str] = set()
         for record in snapshot.mappings.records:
+            if platform_name is not None and record.platform_name != platform_name:
+                continue
             if record.mapping_status.value != "VERIFIED" or not record.internal_sku:
                 continue
             sku = record.internal_sku.upper()
@@ -243,7 +255,7 @@ class RuntimeMasterDataProvider:
                 return target
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.with_name(
-                f".{target.name}.{os.getpid()}.runtime-master-data.tmp"
+                f".{target.name}.{uuid4().hex}.tmp"
             )
             temporary.write_bytes(content)
             os.replace(temporary, target)

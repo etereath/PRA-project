@@ -35,6 +35,7 @@ class ListingStrategy(str, Enum):
 
 
 class TaskActionType(str, Enum):
+    UPDATE_EXPOSURE = "update_exposure"
     UPDATE_PRICE = "update_price"
     SET_ONLINE = "set_online"
     SET_OFFLINE = "set_offline"

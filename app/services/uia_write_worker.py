@@ -22,6 +22,7 @@ from app.services.shadowbot_executor import compute_instruction_hash, validate_q
 from app.services.shadowbot_listing_action_contract import (
     build_listing_action_phase,
     compute_listing_result_hash,
+    validate_exposure_readback,
     validate_listing_action_request,
     validate_listing_action_result,
 )
@@ -256,6 +257,7 @@ class UiaExecutionContext:
             elif self.outputs:
                 output = {**self.outputs[self.index], **evidence}
                 v5_result_counts([output])
+                validate_exposure_readback(item, output)
                 if any(output[k] != item[k] for k in ("operation_id", "source_task_id", "internal_sku",
                                                        "item_execution_attempt_id", "item_payload_sha256")):
                     raise UiaExecutionError("INVALID_ITEM_BINDING")
