@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -53,6 +54,7 @@ from app.services.shadowbot_listing_action_contract import (
 )
 from app.shadowbot_contract_primitives import (
     ORDER_SCAN_CONTRACT_VERSION,
+    normalize_executor_kind,
     normalize_order_scan_request,
     order_scan_instruction_hash,
 )
@@ -272,7 +274,7 @@ class ShadowBotFileQueueRunner:
             checksum_path = request_path.with_suffix(request_path.suffix + ".sha256")
             if request_path.exists() or checksum_path.exists():
                 raise ValidationError("execution_attempt_id already exists in the ShadowBot queue.")
-        except (OSError, ValidationError) as exc:
+        except (OSError, ValueError, ValidationError) as exc:
             raise ShadowBotStartBoundaryError(
                 str(exc),
                 published=False,
@@ -1165,7 +1167,6 @@ class ShadowBotExecutor:
         # An inconclusive reconcile replay has no new fact to project. Skip it
         # based on immutable ownership, so concurrent human closure cannot be
         # overwritten between a status check and the projection writes.
-        from contextlib import closing
         with closing(self.repository.connect_read()) as connection:
             if (attempt.execution_mode == EXECUTION_MODE_RECONCILE
                     and result.side_effect_state not in {SIDE_EFFECT_VERIFIED, SIDE_EFFECT_NOT_APPLIED}
@@ -1270,7 +1271,13 @@ class ShadowBotExecutor:
         existing = self.repository.get_review_task(review_task_id)
         if existing is not None:
             return review_task_id
-        operation = self.repository.get_shadowbot_operation(attempt.operation_id)
+        # Listing actions may legitimately have no price. Use only the ledger
+        # identity needed for this handoff, regardless of the action contract.
+        with closing(self.repository.connect_read()) as connection:
+            operation = connection.execute(
+                "SELECT task_id, platform, product_identity_json FROM shadowbot_operations WHERE operation_id = ?",
+                (attempt.operation_id,),
+            ).fetchone()
         if operation is None:
             raise ValidationError("LOGIN_VERIFICATION_REQUIRED operation does not exist.")
         login = phase_data.get("login") if isinstance(phase_data.get("login"), dict) else {}
@@ -1291,14 +1298,14 @@ class ShadowBotExecutor:
             scope_type="task",
             scope_key=attempt.execution_attempt_id,
             dedupe_key="shadowbot-login-verification|" + attempt.execution_attempt_id,
-            source_task_id=operation.task_id,
+            source_task_id=operation["task_id"],
             review_type=LOGIN_VERIFICATION_REVIEW_TYPE,
             review_status=ReviewTaskStatus.PENDING,
-            internal_sku=str(operation.product_identity.get("internal_sku") or "") or None,
-            platform_name=operation.platform,
+            internal_sku=str(json.loads(operation["product_identity_json"]).get("internal_sku") or "") or None,
+            platform_name=operation["platform"],
             reason="ShadowBot is waiting for manual phone verification in the desktop mini program.",
             review_payload={
-                "operation_id": operation.operation_id,
+                "operation_id": attempt.operation_id,
                 "execution_attempt_id": attempt.execution_attempt_id,
                 "execution_mode": attempt.execution_mode,
                 "verification_detected_at": str(login.get("verification_detected_at") or ""),
@@ -1311,7 +1318,7 @@ class ShadowBotExecutor:
         )
         self.notification_outbox_service.create_verification_review_task_atomically(
             review,
-            operation_id=operation.operation_id,
+            operation_id=attempt.operation_id,
             attempt_id=attempt.execution_attempt_id,
             payload={
                 "platform_name": review.platform_name or "-",
@@ -1787,6 +1794,8 @@ INSTRUCTION_HASH_FIELDS = (
 
 def compute_instruction_hash(payload: dict[str, Any]) -> str:
     canonical = {field_name: payload.get(field_name, "") for field_name in INSTRUCTION_HASH_FIELDS}
+    if "executor_kind" in payload:
+        canonical["executor_kind"] = normalize_executor_kind(payload["executor_kind"], default=None)
     encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
@@ -1857,6 +1866,8 @@ def _build_queue_request_payload(
         "approved_payload_hash",
     }
     for key, value in overrides.items():
+        if key == "executor_kind" and value is None:
+            continue
         if key in immutable_fields:
             if str(value) != str(payload[key]):
                 raise ValidationError(f"runner payload cannot override approved field: {key}")
@@ -1878,6 +1889,10 @@ def validate_queue_request(
     check_expiry: bool = True,
 ) -> None:
     _reject_fault_injection(payload)
+    if "executor_kind" in payload:
+        digest = compute_instruction_hash(payload)
+        if "instruction_hash" in payload and payload["instruction_hash"] != digest:
+            raise ValidationError("instruction_hash does not match the execution instruction.")
     required = (
         "task_id",
         "operation_id",

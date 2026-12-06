@@ -17,6 +17,7 @@ from app.shadowbot_contract_primitives import (
     canonical_positive_price,
     normalize_contract_grade as normalize_grade,
     normalize_contract_text as normalize_text,
+    normalize_executor_kind,
     sha256_json,
 )
 
@@ -224,6 +225,7 @@ def build_commit_request(
     capture_evidence: bool = False,
     ttl_minutes: int = 30,
     fault_injection: str = "",
+    executor_kind: str | None = None,
 ) -> dict[str, Any]:
     validate_manifest(manifest)
     profile = str(execution_profile or "").strip().lower()
@@ -286,6 +288,8 @@ def build_commit_request(
         request["development_confirmation"] = development_confirmation
     if str(fault_injection or "").strip():
         request["fault_injection"] = str(fault_injection).strip()
+    if executor_kind is not None:
+        request["executor_kind"] = normalize_executor_kind(executor_kind)
     request["instruction_hash"] = compute_instruction_hash(request)
     validate_request(request)
     return request
@@ -313,6 +317,8 @@ def compute_instruction_hash(request: dict[str, Any]) -> str:
     }
     if "fault_injection" in request:
         canonical["fault_injection"] = request.get("fault_injection")
+    if "executor_kind" in request:
+        canonical["executor_kind"] = normalize_executor_kind(request["executor_kind"], default=None)
     return _sha256(canonical)
 
 
@@ -341,6 +347,7 @@ def validate_request(
         if request.get("fault_injection") != fault_injection:
             raise ValidationError("开发阶段故障注入值必须使用规范枚举。")
     allowed_request_fields = {
+        "executor_kind",
         "schema_version",
         "contract_version",
         "execution_profile",

@@ -460,9 +460,9 @@ def run_round(config, *, collector=None, mutex=None, trigger="manual"):
 
         collector = collect_in_child
     if mutex is None:
-        from app.uia_process import ROUND_MUTEX, Mutex
+        from app.uia_process import DESKTOP_MUTEX, Mutex
 
-        mutex = Mutex(ROUND_MUTEX)
+        mutex = Mutex(DESKTOP_MUTEX)
     run_id, published = uuid.uuid4().hex, []
     reason = None
     requests = tuple(_capture_requests(config["platforms"]))

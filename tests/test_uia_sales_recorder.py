@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import csv
 import json
 import subprocess
@@ -315,21 +315,28 @@ def test_missing_window_launches_only_after_child_exit_outside_job(monkeypatch):
 
     calls = []
 
+    @contextmanager
+    def desktop_lock(name):
+        assert name == module.DESKTOP_MUTEX
+        calls.append("locked")
+        yield
+        calls.append("released")
+
     def bounded(*a, **kw):
         calls.append("bounded_returned")
         return (
             {"error": "WINDOW_MISSING"}
-            if len(calls) == 1
+            if calls == ["locked", "bounded_returned"]
             else {"status": "PARTIAL", "viewports": []}
         )
 
     monkeypatch.setattr(module, "bounded_child", bounded)
-    monkeypatch.setattr(module, "Mutex", lambda *a: nullcontext())
+    monkeypatch.setattr(module, "Mutex", desktop_lock)
     monkeypatch.setattr(
         module, "launch_shortcut", lambda p: calls.append("launch_" + p)
     )
     assert module.collect_in_child("xunmeng", "今日", 90)["status"] == "PARTIAL"
-    assert calls == ["bounded_returned", "launch_xunmeng", "bounded_returned"]
+    assert calls == ["locked", "bounded_returned", "launch_xunmeng", "bounded_returned", "released"]
 
 
 def test_incomplete_json_is_reported_corrupt_not_zero(tmp_path):

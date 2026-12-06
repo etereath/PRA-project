@@ -411,7 +411,7 @@ class ShadowBotResultImporter:
                     ),
                     runner_payload={
                         key: request_data[key]
-                        for key in ("applet_uri", "window_title")
+                        for key in ("applet_uri", "window_title", "executor_kind")
                         if request_data.get(key)
                     },
                 )
@@ -1216,7 +1216,11 @@ class ShadowBotLoginVerificationMonitor:
             phase_data = _read_json_object(phase_path)
             if str(phase_data.get("phase") or "") != "LOGIN_VERIFICATION_REQUIRED":
                 continue
-            review_task_id = self.executor.open_login_verification_handoff(phase_data)
+            # Batch attempts are recorded in the ledger per item.
+            current_item = phase_data.get("current_item") or phase_data.get("item_phase") or {}
+            item_attempt_id = current_item.get("item_execution_attempt_id")
+            handoff = {**phase_data, "execution_attempt_id": item_attempt_id} if item_attempt_id else phase_data
+            review_task_id = self.executor.open_login_verification_handoff(handoff)
             events.append(
                 {
                     "status": "LOGIN_VERIFICATION_HANDOFF_OPEN",
@@ -1296,7 +1300,7 @@ class ShadowBotQueueWatchdog:
             return events
         for phase_path in sorted(self.paths.working.glob("*.phase.json")):
             phase_data = _read_json_object(phase_path)
-            if not _is_timestamp_stale(phase_data.get("updated_at"), current, self.stale_seconds):
+            if not _is_timestamp_stale(phase_data.get("updated_at") or phase_data.get("phase_at"), current, self.stale_seconds):
                 continue
             event = self._recover_phase(phase_path, phase_data)
             if event is not None:
@@ -2251,7 +2255,7 @@ def _automatic_reconcile_payload(request: dict[str, Any]) -> dict[str, Any]:
     """Carry verified execution context into an Executor-owned RECONCILE request."""
     return {
         field_name: value
-        for field_name in ("evidence_share_dir", "applet_uri", "window_title")
+        for field_name in ("evidence_share_dir", "applet_uri", "window_title", "executor_kind")
         if (value := request.get(field_name)) not in (None, "")
     }
 

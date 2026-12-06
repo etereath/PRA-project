@@ -2,6 +2,7 @@
 
 import time
 import ctypes
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -9,10 +10,13 @@ from types import SimpleNamespace
 import pytest
 
 from app.adapters.mayi_huatuan_windows_uia import (
+    SAFE_FAILURE_CODES,
     WindowsMayiHuatuanOrderReader,
     WindowsOrderUiaPort,
     _validated_uri_file,
 )
+from app.adapters.uia_sales import ReadFailure
+from app.uia_process import DESKTOP_MUTEX
 from app.adapters.mayi_huatuan_order import MayiHuatuanOrderPageCapture
 from app.adapters.mayi_huatuan_uia import (
     MayiHuatuanCurrentSalesUiaReader,
@@ -1409,6 +1413,87 @@ def test_disposable_process_returns_capture_and_maintains_host_heartbeat():
     reader.set_wait_callback(lambda: pulses.append(True) or True)
     capture = reader.read_orders_read_only(_read_request())
     assert capture.trusted_empty_marker_visible and len(pulses) >= 2
+
+
+def test_desktop_lock_timeout_precedes_child_creation():
+    def busy(name, *, timeout_seconds, heartbeat, on_abandoned):
+        assert name == DESKTOP_MUTEX and timeout_seconds == 0.25
+        assert heartbeat() and on_abandoned is None
+        raise ReadFailure("RECORDER_BUSY", stop_round=True)
+
+    reader = WindowsMayiHuatuanOrderReader(
+        context=SimpleNamespace(), desktop_lock_factory=busy, desktop_lock_timeout_seconds=0.25,
+    )
+    assert "WINDOWS_UIA_DESKTOP_LOCK_TIMEOUT" in SAFE_FAILURE_CODES
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_DESKTOP_LOCK_TIMEOUT$"):
+        reader.read_orders_read_only(_read_request())
+    assert not reader.stop_reason
+
+
+def test_desktop_lock_wait_renews_sqlite_claim_and_detects_expiry(tmp_path):
+    from app.repositories.automation_repository import AutomationRepository
+    from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
+    from app.services.automation import AutomationExecutionContext
+    from app.services.operational_time import OperationalTimeService
+    from tests.test_automation_service import _ensure_run, _job
+
+    runtime = SQLiteRuntimeRepository(tmp_path / "runtime.sqlite3")
+    runtime.init_schema()
+    repo = AutomationRepository(runtime)
+    now = NOW
+    job = repo.upsert_job(_job(job_id="test-orders", job_type="ORDER_SCAN"), now=now)
+    run = _ensure_run(repo, job, scheduled_for=now)
+    claim = repo.claim_run(run_id=run.run_id, owner_token="owner", now=now, lease_seconds=10)
+    assert claim is not None
+    context = AutomationExecutionContext(
+        claim=claim, repository=repo, operational_time=OperationalTimeService(),
+        clock=lambda: now, lease_seconds=10,
+    )
+
+    def wait_for_lock(name, *, heartbeat, **kwargs):
+        nonlocal now
+        now += timedelta(seconds=5)
+        assert heartbeat()
+        assert repo.get_run(run.run_id).lease_expires_at == now + timedelta(seconds=10)
+        now += timedelta(seconds=11)
+        assert heartbeat() is False
+        raise ReadFailure("DESKTOP_LOCK_CLAIM_LOST", stop_round=True)
+
+    reader = WindowsMayiHuatuanOrderReader(context=SimpleNamespace(), desktop_lock_factory=wait_for_lock)
+    reader.set_wait_callback(context.heartbeat)
+    with pytest.raises(UiaReadError, match="^WINDOWS_UIA_CLAIM_LOST$"):
+        reader.read_orders_read_only(replace(_read_request(), automation_run_id=run.run_id))
+
+
+def test_abandoned_desktop_lock_resets_before_worker_and_releases_after_exit():
+    from unittest.mock import Mock
+
+    events = []
+    process = Mock(pid=42)
+    process.is_alive.return_value = False
+    parent = Mock()
+    parent.poll.return_value = True
+    parent.recv.return_value = ("capture", None)
+    context = SimpleNamespace(Pipe=Mock(return_value=(parent, Mock())), Process=Mock(return_value=process))
+
+    def reset():
+        context.Process.assert_not_called()
+        events.append("reset")
+
+    @contextmanager
+    def abandoned(name, *, on_abandoned, **kwargs):
+        assert name == DESKTOP_MUTEX
+        on_abandoned()
+        yield
+        process.start.assert_called_once_with()
+        process.join.assert_called_once_with(timeout=1)
+        events.append("released")
+
+    reader = WindowsMayiHuatuanOrderReader(
+        context=context, desktop_lock_factory=abandoned, on_abandoned_reset=reset,
+    )
+    assert reader.read_current_trade_day_sales_read_only(_read_request()) is None
+    assert events == ["reset", "released"]
 
 
 @pytest.mark.parametrize("worker", [private_error_worker, wrong_date_worker])

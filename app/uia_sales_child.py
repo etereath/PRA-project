@@ -4,7 +4,6 @@ import json
 import sys
 
 from app.adapters.uia_sales import PLATFORMS, RANGES, ReadFailure
-from app.uia_process import NAV_MUTEX, Mutex
 
 
 def main():
@@ -17,19 +16,18 @@ def main():
     if sys.stdin.readline() != "GO\n":
         return 2
     try:
-        with Mutex(NAV_MUTEX):
-            if sys.argv[1:2] == ["jincheng-scan"]:
-                from app.adapters.jincheng_windows_scans import run_jincheng_scan
+        if sys.argv[1:2] == ["jincheng-scan"]:
+            from app.adapters.jincheng_windows_scans import run_jincheng_scan
 
-                mode, argument, seconds = sys.argv[2:]
-                result = run_jincheng_scan(mode, argument=argument, seconds=int(seconds))
-            else:
-                from app.adapters.windows_sales_readers import read_sales
+            mode, argument, seconds = sys.argv[2:]
+            result = run_jincheng_scan(mode, argument=argument, seconds=int(seconds))
+        else:
+            from app.adapters.windows_sales_readers import read_sales
 
-                platform, requested = sys.argv[1:3]
-                if platform not in PLATFORMS or requested not in RANGES[platform]:
-                    raise ReadFailure("CONFIG_INVALID")
-                result = read_sales(platform, requested, wait_open=sys.argv[3:] == ["wait-open"])
+            platform, requested = sys.argv[1:3]
+            if platform not in PLATFORMS or requested not in RANGES[platform]:
+                raise ReadFailure("CONFIG_INVALID")
+            result = read_sales(platform, requested, wait_open=sys.argv[3:] == ["wait-open"])
     except ReadFailure as exc:
         result = {"error": exc.code, "stop_round": exc.stop_round}
     except Exception:

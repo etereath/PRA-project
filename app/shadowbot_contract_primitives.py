@@ -41,6 +41,18 @@ ORDER_SCAN_HARD_LIMITS = {
 }
 
 
+EXECUTOR_KIND_SHADOWBOT = "SHADOWBOT"
+EXECUTOR_KIND_WINDOWS_UIA = "WINDOWS_UIA"
+ALLOWED_EXECUTOR_KINDS = frozenset({EXECUTOR_KIND_SHADOWBOT, EXECUTOR_KIND_WINDOWS_UIA})
+
+
+def normalize_executor_kind(value, *, default=EXECUTOR_KIND_SHADOWBOT) -> str:
+    kind = default if value is None else value
+    if not isinstance(kind, str) or kind not in ALLOWED_EXECUTOR_KINDS:
+        raise ValueError("INVALID_EXECUTOR_KIND")
+    return kind
+
+
 def normalize_contract_text(value):
     normalized = unicodedata.normalize("NFKC", str(value or ""))
     return _WHITESPACE_RE.sub(" ", normalized).strip().casefold()

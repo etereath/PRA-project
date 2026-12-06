@@ -14,6 +14,7 @@ from app.shadowbot_contract_primitives import (
     normalize_contract_grade,
     normalize_contract_sku,
     normalize_contract_text,
+    normalize_executor_kind,
     sha256_json,
 )
 from app.shadowbot_listing_contract import (
@@ -233,6 +234,7 @@ def build_listing_action_request(
     fault_injection: str = "",
     fault_injection_item_ordinal: int | None = None,
     emergency_authorization: dict[str, Any] | None = None,
+    executor_kind: str | None = None,
 ) -> dict[str, Any]:
     validate_listing_action_manifest(manifest)
     profile = str(execution_profile or "").strip().lower()
@@ -353,6 +355,8 @@ def build_listing_action_request(
         )
     elif fault_injection_item_ordinal is not None:
         raise ValidationError("v5 故障注入商品序号缺少故障类型。")
+    if executor_kind is not None:
+        request["executor_kind"] = normalize_executor_kind(executor_kind)
     request["instruction_hash"] = compute_listing_instruction_hash(request)
     validate_listing_action_request(request)
     return request
@@ -470,6 +474,8 @@ def build_listing_action_reconcile_request(
             now + timedelta(minutes=max(1, int(ttl_minutes)))
         ).isoformat(),
     }
+    if "executor_kind" in source_request:
+        request["executor_kind"] = source_request["executor_kind"]
     request["instruction_hash"] = compute_listing_instruction_hash(request)
     validate_listing_action_request(request)
     return request
@@ -509,6 +515,8 @@ def compute_listing_instruction_hash(request: dict[str, Any]) -> str:
         )
         if name in request
     }
+    if "executor_kind" in request:
+        canonical["executor_kind"] = normalize_executor_kind(request["executor_kind"], default=None)
     return sha256_json(canonical)
 
 
@@ -521,6 +529,7 @@ def validate_listing_action_request(
     if not isinstance(request, dict):
         raise ValidationError("LISTING_ACTION_REQUEST_INVALID")
     allowed = {
+        "executor_kind",
         "schema_version",
         "contract_version",
         "execution_profile",
@@ -787,6 +796,7 @@ def build_listing_action_phase(
     item_states: list[dict[str, Any]] | None = None,
     phase_at: str | None = None,
     clicked_at: str | None = None,
+    login: dict[str, str] | None = None,
     detail_effect_state: str = "NOT_STARTED",
     listing_effect_state: str = "NOT_STARTED",
 ) -> dict[str, Any]:
@@ -859,6 +869,8 @@ def build_listing_action_phase(
             raise ValidationError("ACTION_CLICKED 必须绑定商品项和 clicked_at。")
         _aware_datetime(clicked_at, "clicked_at")
         payload["clicked_at"] = clicked_at
+    if login is not None:
+        payload["login"] = login
     payload["phase_snapshot_sha256"] = sha256_json(
         {name: value for name, value in payload.items()}
     )
@@ -897,6 +909,13 @@ def validate_listing_action_phase(
         "listing_effect_state",
         "phase_snapshot_sha256",
     }
+    if phase.get("phase") == "LOGIN_VERIFICATION_REQUIRED" and "login" in phase:
+        allowed.add("login")
+        login = phase["login"]
+        if not isinstance(login, dict) or set(login) != {"verification_detected_at", "verification_deadline_at"}:
+            raise ValidationError("LOGIN_VERIFICATION_TIMESTAMPS_INVALID")
+        for field_name, timestamp in login.items():
+            _aware_datetime(timestamp, field_name)
     _reject_unexpected(phase, allowed, "v5 phase")
     phase_name = str(phase.get("phase") or "").strip().upper()
     if phase_name not in V5_PHASE_NAMES:
@@ -1075,6 +1094,9 @@ def build_listing_action_recovery_result(
                     else "NEEDS_RECONCILIATION"
                 )
                 listing_effect = "NOT_STARTED"
+            elif is_current and phase_name == "LOGIN_VERIFICATION_REQUIRED":
+                outcome = "FAILED"
+                detail_effect = listing_effect = "NOT_STARTED"
             elif is_current:
                 outcome = "NOT_APPLIED"
                 detail_effect = "NOT_APPLIED"
