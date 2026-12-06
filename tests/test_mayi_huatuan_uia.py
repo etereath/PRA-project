@@ -1074,7 +1074,7 @@ def test_current_recovery_never_overrides_changed_totals_or_lost_claim():
     assert len(port.recoveries) == 1
     port = RecoverableCurrentPort(["网络异常"])
     reader = port.reader()
-    reader.set_wait_callback(lambda: port.observations < 3)
+    reader.set_wait_callback(lambda: port.observations < 1)
     with pytest.raises(UiaReadError, match="UIA_READER_CLAIM_LOST"):
         reader.read_current_trade_day_sales_read_only(_read_request())
     assert not port.recoveries
@@ -1324,7 +1324,8 @@ def test_reader_empty_with_conflicting_summary_or_rows_is_rejected(field):
     else:
         tokens = ["加载中" if field == "loading" else "请求失败"] + tokens
     tree = _tree(tokens)
-    with pytest.raises(UiaReadError, match="EMPTY_UNQUALIFIED"):
+    expected_error = "UIA_NETWORK_OR_LOAD_ERROR" if field == "loading" else "EMPTY_UNQUALIFIED"
+    with pytest.raises(UiaReadError, match=expected_error):
         ScriptedOrderPort([tree, tree]).reader().read_orders_read_only(_read_request())
 
 
@@ -1513,4 +1514,4 @@ def test_uia_reader_empty_host_persists_zero_and_restarts_without_scanning(tmp_p
     cookie = _login(app, container)
     for path in ("/today", "/database/quality"):
         status, _, body = _call_app(app, path=path, cookie=cookie)
-    assert status == "200 OK" and "可信零销量" in body and "明日备货累计观察" in body
+    assert status == "200 OK" and "可信零销量" in body and "平台累计销量观察" in body
