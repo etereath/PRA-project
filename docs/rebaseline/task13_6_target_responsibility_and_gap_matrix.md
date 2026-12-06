@@ -69,7 +69,7 @@ Human decision → 持久 one-shot Intent → Task → 人工 prepare/submit →
 
 ### Observation 与 Health
 
-Automation 根据 versioned capability 和当前页面模式选 Provider → READ_ONLY Adapter → immutable evidence → current selector/Web → Health。Light Scan 持续观察 price/exposure/status；冻结期用 CurrentTradeDaySalesObservation，订单页 rollover 后用 current-order Provider。证据可信度、粒度和 freshness 分开。
+Automation 根据 versioned capability 和当前页面模式选 Provider → READ_ONLY Adapter → immutable evidence → current selector/Web → Health。Light Scan 持续观察 price/exposure/status；蚂蚁盘中销量按 [业务合同](../business_contract.md) 自 18:00 读取明日备货、00:00 后切换今日供应，订单管理仅用于历史日结（不把订单页当作盘中当前销量来源）。证据可信度、粒度和 freshness 分开。
 
 Qualification 同时输出 Operating fact trust 与 Evidence delivery/archive health，但两者不得互相替代。历史失败、superseded、retry/recovery batch 可以共存；selector 按正式 run/attempt、scope、完成状态、时间和 identity 选择唯一 current qualified candidate。合法 retry 成功可接管 current；多份候选同时合格且冲突才 fail closed，不拼接或静默合并。
 
@@ -101,7 +101,10 @@ Closing 需要 quantity、amount、order_created_at、purchase_sequence 及品�
 
 原始依据：[G2](../reports/task13_6_2_g2_architecture_handoff_review_20260906.md)、[增量 G2](../reports/task13_6_2_g2_incremental_parallel_absorption_review_20260906.md)。原平行分析补充是采纳历史，不是另一个现役合同。
 
-## 4. 复用与后续责任
+## 4. 复用与后续责任（F1/F3 切换前基线快照）
+
+> [!NOTE]
+> 下表保留 2026-09 架构基线时对既有模块“复用 / 适配 / 缺失”的原始定性；F1–F3 已落地的累计销量、蚂蚁日结与后续多平台实态以 [当前状态](../project_current_status.md) 为唯一权威。
 
 | 能力 | 判定 | 后续任务/方向 |
 |---|---|---|

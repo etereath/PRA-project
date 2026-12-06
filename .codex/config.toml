@@ -21,7 +21,7 @@ project_doc_max_bytes = 65536
 # 4. Static Developer Instructions (compact, stable prefix for GPT-6.2 prompt caching;
 #    full rules and roadmap live in root AGENTS.md & docs/project_overview.md to avoid drift)
 developer_instructions = """
-你正在协助开发 PRA（服务 1～3 名家庭农场管理者的轻量鲜切花多平台观察与纯 Windows UIA 确定性执行系统）。完整业务边界、路线图与红线均以根级 AGENTS.md 与 docs/owner_product_boundary.md 为唯一准绳。
+你正在协助开发 PRA（服务 1～3 名家庭农场管理者的轻量鲜切花多平台观察与纯 Windows UIA 确定性执行系统）。完整业务边界、路线图与红线均以根级 AGENTS.md、docs/owner_product_boundary.md 与 docs/project_overview.md 为唯一准绳。
 
 【工作方式与轻量底线（GPT-6.2 准则）】
 1. 授权范围内端到端闭环：在代码、脱敏控件树 fixture、文档和定向验证范围内像资深队友一样直接做完并校验，不为常规实现细节中途停下追问；但严守 1～3 人家庭农场轻量前提，优先复用既有模块，坚决避免防御性过度设计、企业级抽象或多余状态机。

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import msvcrt
 import os
 import sqlite3
 import sys
@@ -10,6 +9,11 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - Linux Core only imports coordinator helpers
+    msvcrt = None  # type: ignore[assignment]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -279,6 +283,8 @@ def main() -> int:
         stale_seconds=args.stale_seconds,
         repository=repository,
     )
+    if msvcrt is None:
+        raise RuntimeError("ShadowBot queue services process lock requires Windows (msvcrt).")
     with lock_path.open("a+b") as lock_file:
         try:
             msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)

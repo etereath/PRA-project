@@ -868,6 +868,7 @@ def test_web_and_queue_use_same_explicit_environment_setting(tmp_path, monkeypat
     app = create_application(container)
     assert app.execution_authorization.current_sales_expected_cadence == CADENCE
     assert app.current_sales_recovery.expected_cadence == CADENCE
+    monkeypatch.setenv("PRA_ENV", "development")
     monkeypatch.setenv("PRA_CURRENT_SALES_CADENCE_SECONDS", "900")
     coordinator = build_execution_coordinator(
         runtime,

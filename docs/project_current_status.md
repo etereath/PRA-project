@@ -32,7 +32,7 @@
 
 | 阶段 | 当前状态 | 关键事实与下一出口 |
 |---|---|---|
-| **P0：基线合流与文档治理重构** | **IN PROGRESS（终版修订收口）** | 完成 Opus 5.5 审查整改、D1–D6 裁决固化、`base-dev-01` 环境核查与 `PRA_ENV` fail-closed 修复；待 GPT-6.2 Astra 复核后合入 `main` |
+| **P0：基线合流与文档治理重构** | **READY FOR MERGE（本地收口完成）** | 完成 Opus 5.5 与 GPT-6.2 Astra 双轮复审整改、D1–D6 裁决固化、`base-dev-01` 环境核查、队列入口拒绝显式无效 `PRA_ENV` 及 Windows/Linux CI 兼容修复；待推送验远端 CI 后合入 `main` 并启动 `P1-0` |
 | **P1：去影刀迁 UIA + 多平台并行 + `base-dev-01` 迁移** | **READY AFTER P0** | 按 `P1-0`（桌面锁+UIA Worker）→ `P1-1`（蚂蚁 5 动作+`base-dev-01` 预检）‖ `P1-2/P1-3`（锦成/寻梦）→ `P1-4`（多平台组合）→ `P1-5`（`base-dev-01` 洁净冷启动）推进 |
 | **P2：`base-dev-01` Web 端多平台稳定运行与冻结** | **PENDING** | 在 `base-dev-01` 上经 Tailscale HTTPS 验证多平台长期稳定运行、明确多平台库存扣减边界并冻结版本（出口物理清理影刀代码） |
 | **P3 / P4**：主项目 `farm-assistant-foundation-poc` 接入 / 微信小程序 | **PENDING / DEFERRED** | P2 稳定冻结后先对接 `fa-core-01` 双向 API，长期稳定后再评估 P4 小程序 |
