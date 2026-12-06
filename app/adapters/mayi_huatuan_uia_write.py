@@ -499,11 +499,76 @@ class LiveMayiUiaWritePort:
         self._controls = nodes
         return Tree(records)
 
+    @staticmethod
+    def _active_signature(view):
+        return [
+            (n["control_type"], n["name"], n["class_name"], n["value"], n["is_enabled"])
+            for i in view.active
+            for n in (view.nodes[i],)
+            if n["control_type"] in {"TextControl", "EditControl", "ButtonControl"}
+            or "van-dialog" in n["class_name"].split()
+            or "van-popup" in n["class_name"].split()
+        ]
+
+    @staticmethod
+    def _target_key(view, node):
+        n = view.nodes[node]
+        return (n["control_type"], n["class_name"], n["name"], n["value"], n["is_enabled"])
+
+    @staticmethod
+    def _rebind_node(view, key, ordinal, expected_count):
+        matches = [
+            i for i in view.active
+            if (view.nodes[i]["control_type"], view.nodes[i]["class_name"], view.nodes[i]["name"]) == key
+        ]
+        _require(len(matches) == expected_count, "MAYI_UI_CHANGED")
+        return matches[ordinal]
+
+    def _settle_target(self, tree, node, key, ordinal, expected_count, original):
+        prev_rect = tree.nodes[node]["rect"]
+        for _ in range(6):
+            self.driver.sleeper(0.15)
+            fresh = self.snapshot()
+            _require(self._active_signature(fresh) == original, "MAYI_UI_CHANGED")
+            node = self._rebind_node(fresh, key, ordinal, expected_count)
+            rect = fresh.nodes[node]["rect"]
+            if rect == prev_rect:
+                return fresh, node
+            prev_rect = rect
+            tree = fresh
+        raise UiaExecutionError("MAYI_UI_CHANGED")
+
+    def _settle_transition(self):
+        def layout(view):
+            return [
+                (n["control_type"], n["name"], n["class_name"], n["rect"])
+                for i in view.active
+                for n in (view.nodes[i],)
+                if n["control_type"] in {"ButtonControl", "EditControl"}
+            ]
+
+        prev = self.snapshot()
+        prev_sig, prev_layout = self._active_signature(prev), layout(prev)
+        for _ in range(8):
+            self.driver.sleeper(0.15)
+            fresh = self.snapshot()
+            sig, cur_layout = self._active_signature(fresh), layout(fresh)
+            if sig == prev_sig and cur_layout == prev_layout:
+                return
+            prev_sig, prev_layout = sig, cur_layout
+
     def guard(self, tree, node):
-        # Reject a changed tree, a disabled or covered target, and any other
-        # foreground window. Never focus a control or click stale coordinates.
+        # Reject a semantically changed active page, moved/disabled/occluded
+        # target, or lost foreground window. Ignore inactive background frames
+        # and lazy-loaded image jitter outside the target control.
         fresh = self.snapshot()
-        _require(fresh.nodes == tree.nodes, "MAYI_UI_CHANGED")
+        _require(self._active_signature(fresh) == self._active_signature(tree), "MAYI_UI_CHANGED")
+        _require(node < len(fresh.nodes), "MAYI_UI_CHANGED")
+        _require(
+            self._target_key(fresh, node) == self._target_key(tree, node)
+            and fresh.nodes[node]["rect"] == tree.nodes[node]["rect"],
+            "MAYI_UI_CHANGED",
+        )
         target = self._controls[node]
         _require(target.visible and target.control.IsEnabled, "MAYI_TARGET_UNAVAILABLE")
         x, y = map(int, target.center)
@@ -516,47 +581,58 @@ class LiveMayiUiaWritePort:
 
     def click(self, tree, node):
         if not tree.dialogs and tree.kind(node) == "TextControl":
-            tree = self._reveal_card_control(tree, node)
+            tree, node = self._reveal_card_control(tree, node)
         self.guard(tree, node)
         self._controls[node].control.Click(simulateMove=False, waitTime=0)
         # Transitions are asynchronous. Observe only, never repeat the click.
         closing = tree.name(node) in {"确认", "确定", "取消"}
-        for _ in range(30):
+        for _ in range(50):
             nodes = self.driver._refresh()
             self.driver._require_foreground()
             active = self.driver._active_nodes(nodes)
             modal = any("van-dialog" in n.control.ClassName.split() for n in active)
             editing = any(n.name == "供货价格" for n in active)
             if closing and not modal and not editing and any(n.name == "商品名称搜索" for n in active):
+                self._settle_transition()
                 return
             if not closing and (modal or editing):
+                self._settle_transition()
                 return
             self.driver.sleeper(0.1)
         raise UiaExecutionError("MAYI_TRANSITION_UNCONFIRMED")
 
     def _reveal_card_control(self, tree, node):
         # Materialising the list restores HOME. A unique target may still be
-        # below the viewport. Only scroll while the entire semantic tree is stable.
+        # below the viewport. Scroll while active semantic controls stay stable,
+        # then wait for smooth-scroll deceleration to settle before guard().
         scroll = _one(i for i in tree.active if tree.has_class(i, "scroll"))
-        def signature(view):
-            return [(n["parent"], n["control_type"], n["name"], n["class_name"], n["value"], n["is_enabled"])
-                    for n in view.nodes]
-        original = signature(tree)
-        for _ in range(40):
+        original = self._active_signature(tree)
+        key = (tree.nodes[node]["control_type"], tree.nodes[node]["class_name"], tree.nodes[node]["name"])
+        matches = [
+            i for i in tree.active
+            if (tree.nodes[i]["control_type"], tree.nodes[i]["class_name"], tree.nodes[i]["name"]) == key
+        ]
+        _require(node in matches, "MAYI_UI_CHANGED")
+        ordinal, expected_count = matches.index(node), len(matches)
+        for _ in range(60):
             rect = tree.nodes[node]["rect"]
             viewport = tree.nodes[scroll]["rect"]
             if viewport[1] < (rect[1] + rect[3]) / 2 < min(viewport[3], tree.nodes[0]["rect"][3]):
-                return tree
-            _require(signature(self.snapshot()) == original, "MAYI_UI_CHANGED")
+                return self._settle_target(tree, node, key, ordinal, expected_count, original)
             self.driver.scroll_listing_read_only()
             tree = self.snapshot()
-            _require(signature(tree) == original, "MAYI_UI_CHANGED")
+            _require(self._active_signature(tree) == original, "MAYI_UI_CHANGED")
+            node = self._rebind_node(tree, key, ordinal, expected_count)
+            scroll = _one(i for i in tree.active if tree.has_class(i, "scroll"))
         raise UiaExecutionError("MAYI_TARGET_UNAVAILABLE")
 
     def fill(self, tree, node, value):
         # ValuePattern addresses the verified edit directly, including fields
         # below the fold in the full edit form. No keyboard or clipboard input.
-        _require(self.snapshot().nodes == tree.nodes, "MAYI_UI_CHANGED")
+        fresh = self.snapshot()
+        _require(self._active_signature(fresh) == self._active_signature(tree), "MAYI_UI_CHANGED")
+        _require(node < len(fresh.nodes) and self._target_key(fresh, node) == self._target_key(tree, node),
+                 "MAYI_UI_CHANGED")
         control = self._controls[node].control
         _require(control.ControlTypeName == "EditControl" and control.IsEnabled and not control.IsPassword,
                  "MAYI_INPUT_UNAVAILABLE")

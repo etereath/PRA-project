@@ -471,4 +471,41 @@ def test_abandoned_live_port_refuses_unknown_dialog_before_reentry():
     port.driver.open_home_read_only.assert_not_called()
 
 
+def test_live_port_guard_and_reveal_settle_ignore_non_semantic_jitter():
+    from copy import deepcopy
+    from unittest.mock import Mock
 
+    base = nodes("online_list")
+    tree = Tree(base)
+    card_price = _list_cards(tree, "online")[0][1]["price"]
+
+    # 1. guard() ignores off-target ImageControl name jitter when active semantics & target rect hold.
+    jitter = deepcopy(base)
+    img_idx = next(i for i in tree.active if jitter[i]["control_type"] == "ImageControl")
+    jitter[img_idx]["name"] = "要获取缺失的图片说明，请打开上下文菜单。"
+    port = object.__new__(LiveMayiUiaWritePort)
+    port.driver = Mock()
+    port.driver.sdk.ControlFromPoint.return_value = "hit"
+    port.driver.sdk.ControlsAreSame.return_value = True
+    port._controls = [
+        SimpleNamespace(visible=True, center=(10, 10), control=SimpleNamespace(IsEnabled=True))
+        for _ in jitter
+    ]
+    port.snapshot = lambda: Tree(jitter)
+    port.guard(tree, card_price)
+
+    # 2. guard() still rejects target rect movement or semantic text change with MAYI_UI_CHANGED.
+    moved = deepcopy(base)
+    moved[card_price]["rect"] = [r + 5 for r in moved[card_price]["rect"]]
+    port.snapshot = lambda: Tree(moved)
+    with pytest.raises(UiaExecutionError, match="MAYI_UI_CHANGED"):
+        port.guard(tree, card_price)
+
+    # 3. _reveal_card_control settles smooth-scroll deceleration until 2 consecutive identical rects.
+    scrolling = deepcopy(base)
+    settled = deepcopy(base)
+    scrolling[card_price]["rect"] = [r + 20 for r in base[card_price]["rect"]]
+    snaps = iter([Tree(scrolling), Tree(settled), Tree(settled)])
+    port.snapshot = lambda: next(snaps)
+    settled_tree, settled_node = port._reveal_card_control(tree, card_price)
+    assert settled_node == card_price and settled_tree.nodes[settled_node]["rect"] == settled[card_price]["rect"]
