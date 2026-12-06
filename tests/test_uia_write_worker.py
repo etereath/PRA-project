@@ -409,3 +409,29 @@ def test_version_change_is_diagnostic_only(tmp_path):
     result = read_result(worker, requests[1])
     assert result["status"] == "VERIFIED"
     assert result["diagnostics"]["version_changes"] == {"weixin_version": ["1", "2"], "wmpf_version": ["10", "11"]}
+
+
+def test_worker_cli_registry_opt_in_and_fail_closed(tmp_path):
+    from scripts.run_uia_write_worker import build_registry
+
+    empty = build_registry()
+    assert empty.enabled_actions == set()
+    assert empty.handlers == {}
+
+    mayi = build_registry(["蚂蚁花团供应商:update_price", "蚂蚁花团供应商:RECONCILE"])
+    assert mayi.enabled_actions == {("蚂蚁花团供应商", "UPDATE_PRICE"), ("蚂蚁花团供应商", "RECONCILE")}
+    assert ("蚂蚁花团供应商", "SET_OFFLINE") not in mayi.enabled_actions
+
+    with pytest.raises(ValueError, match="JINCHENG_RUNTIME_DB_REQUIRED"):
+        build_registry(["锦成:UPDATE_PRICE"])
+    jincheng = build_registry(["锦成:UPDATE_PRICE"], runtime_db=tmp_path / "isolated.sqlite3")
+    assert jincheng.enabled_actions == {("锦成", "UPDATE_PRICE")}
+
+    with pytest.raises(ValueError, match="XUNMENG_LIVE_PORT_NOT_ENABLED"):
+        build_registry(["寻梦:UPDATE_PRICE"])
+    xunmeng = build_registry(["寻梦:UPDATE_PRICE"], port_factories={"寻梦": lambda: None})
+    assert xunmeng.enabled_actions == {("寻梦", "UPDATE_PRICE")}
+
+    for bad in ("badformat", "未知平台:UPDATE_PRICE", "蚂蚁花团供应商:UNKNOWN_ACTION"):
+        with pytest.raises(ValueError, match="INVALID_ENABLE_ACTION"):
+            build_registry([bad])
