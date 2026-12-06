@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Protocol
 from app.adapters.jincheng_products import JinchengProductCapture, audit_for_runtime
 from app.adapters.jincheng_products import JinchengProductFrame, _parse_frame, read_jincheng_products
 from app.adapters.jincheng_windows_scans import _product_tokens
+from app.adapters.uia_sales import ReadFailure
 from app.platform_product_identity import identity_digest
 from app.services.jincheng_runtime import reconcile_source_results
 from app.services.uia_write_worker import UiaExecutionError
@@ -318,7 +320,12 @@ class JinchengWindowsWritePort:
             )
             self._click(controls[back])
 
+    def _refresh_deadline(self):
+        if hasattr(self.desktop, "deadline") and hasattr(self.desktop, "seconds"):
+            self.desktop.deadline = time.monotonic() + float(self.desktop.seconds)
+
     def reset_workbench(self):
+        self._refresh_deadline()
         self.desktop.activate_once()
         self._leave_edit()
         self.desktop.prepare_workbench()
@@ -330,19 +337,34 @@ class JinchengWindowsWritePort:
         return capture
 
     def _locate(self, row, label):
+        self._refresh_deadline()
         self.desktop._product_scroll(upward=True)
         for _ in range(40):
-            frame, _ = self.desktop._product_page()
             controls, tree = self._document()
+            frame = controls[0]
+            names = {n["name"] for n in tree["nodes"] if n["control_type"] == "TextControl"}
+            if not {"商品管理", "全部下架"} <= names:
+                raise UiaExecutionError("CARD_ACTION_UNCONFIRMED")
             index = _card_button(tree["nodes"], row, label, loading=True)
             node = controls[index] if index is not None else None
-            if node and node.visible and frame.rect[1] <= node.center[1] < frame.rect[3]:
+            top_safe = frame.rect[1] + 40
+            bottom_safe = frame.rect[3] - 40
+            if node and node.visible and top_safe <= node.center[1] < bottom_safe:
                 self._on_target(node)
                 return node
-            self.desktop.scroll_products()
+            upward = node is not None and node.center[1] < top_safe
+            far = node is None or abs(node.center[1] - frame.center[1]) > 450
+            left, top, right, bottom = frame.rect
+            self.desktop.scroll_read_only(
+                (left + right) / 2,
+                top + 0.65 * (bottom - top),
+                upward=upward,
+                notches=12 if far else 5,
+            )
         raise UiaExecutionError("CARD_ACTION_UNCONFIRMED")
 
     def open_edit(self, identity):
+        self._refresh_deadline()
         row = _one(
             (r for r in self._rows if identity_digest(r.identity) == identity), "PRODUCT_IDENTITY_UNPROVEN"
         )
@@ -477,6 +499,13 @@ def _reconcile(ctx, item, port_factory):
 
 
 def _execute(ctx, item, action, port_factory):
+    try:
+        return _execute_inner(ctx, item, action, port_factory)
+    except ReadFailure as exc:
+        raise UiaExecutionError(f"JINCHENG_{exc.code}") from None
+
+
+def _execute_inner(ctx, item, action, port_factory):
     if action == "RECONCILE":
         return _reconcile(ctx, item, port_factory)
     port = port_factory()

@@ -204,15 +204,23 @@ def _price_box(tree):
         raise UiaExecutionError(code)
     confirm = _one(_named(tree, "确认", "ButtonControl", visible), code)
     field = _input_index(tree, indices, code)
-    # The editable amount sits between its currency and unit. A future input
-    # inside a bid suggestion must not qualify even if it is the only edit.
+    # The editable amount sits on the same horizontal row between its currency
+    # and unit labels. A future input inside a bid suggestion row cannot qualify,
+    # while an optional clear icon or wrapper beside the input does not break it.
     amount = field
     while tree.nodes[tree.nodes[amount]["parent"]]["control_type"] == "EditControl":
         amount = tree.nodes[amount]["parent"]
-    siblings = tree.children[tree.nodes[amount]["parent"]]
-    pos = siblings.index(amount)
-    if (not 0 < pos < len(siblings)-1 or tree.texts(tree.branch(siblings[pos-1])) != ["￥"]
-            or tree.texts(tree.branch(siblings[pos+1])) != ["元/扎"]):
+    yen = _one(_named(tree, "￥", "TextControl", visible), code)
+    unit = _one(_named(tree, "元/扎", "TextControl", visible), code)
+    y_rect, a_rect, u_rect = tree.nodes[yen]["rect"], tree.nodes[amount]["rect"], tree.nodes[unit]["rect"]
+    y_mid = (y_rect[1] + y_rect[3]) / 2
+    u_mid = (u_rect[1] + u_rect[3]) / 2
+    if not (
+        y_rect[2] <= a_rect[0] + 4
+        and a_rect[2] <= u_rect[0] + 4
+        and a_rect[1] <= y_mid <= a_rect[3]
+        and a_rect[1] <= u_mid <= a_rect[3]
+    ):
         raise UiaExecutionError(code)
     if (not tree.has_class(confirm, "u-btn") or not tree.nodes[confirm]["is_enabled"]
             or field not in visible or not tree.nodes[field]["is_enabled"]):
@@ -558,8 +566,13 @@ class LiveXunmengWritePort:
 
         def opened(t):
             if self._has_box(t):
-                self._edit_page(t, True)
-                return t.nodes[_price_box(t)]["rect"]
+                try:
+                    self._edit_page(t, True)
+                    return t.nodes[_price_box(t)]["rect"]
+                except UiaExecutionError as exc:
+                    if str(exc) != "XUNMENG_PRICE_DIALOG_UNCONFIRMED":
+                        raise
+                    return None
             self._overlays(t)
             return None
 
