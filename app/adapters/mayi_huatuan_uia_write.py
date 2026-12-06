@@ -575,13 +575,15 @@ class LiveMayiUiaWritePort:
         sdk = self.driver.sdk
         hit = sdk.ControlFromPoint(x, y)
         _require(hit is not None, "MAYI_TARGET_OCCLUDED")
+        # In WeChat WMPF, ControlFromPoint commonly resolves to an ancestor host
+        # container (e.g. DocumentControl 'AppIndex' above Page-Frame) inside the
+        # Mayi window. Walk all ancestors up to fresh.nodes[0] (the Mayi window);
+        # external windows and sibling overlays inside Mayi still fail occlusion.
         ancestors = []
         idx = node
         while idx is not None:
             ancestors.append(self._controls[idx].control)
-            if idx == tree.frame:
-                break
-            idx = tree.nodes[idx]["parent"]
+            idx = fresh.nodes[idx]["parent"]
         matched = any(sdk.ControlsAreSame(hit, anc) for anc in ancestors)
         if not matched:
             cursor = hit
