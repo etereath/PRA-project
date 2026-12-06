@@ -246,7 +246,11 @@ def _submit(ctx, port, item, card, operation, changes, *, detail_save=False):
     port.guard(tree, confirm)
     if item.get("task_expires_at"):
         _require(datetime.fromisoformat(item["task_expires_at"]) > ctx.worker.now(), "REQUEST_EXPIRED")
-    ctx.mark_submit_intent(item_id=item.get("item_id") if ctx.version != 1 else None, detail_save=detail_save)
+    ctx.check_expiry()
+    if ctx.worker.stopping():
+        raise UiaExecutionError("WORKER_STOPPING")
+    if not (detail_save and ctx.intent == "DETAIL_SAVE_INTENT_RECORDED"):
+        ctx.mark_submit_intent(item_id=item.get("item_id") if ctx.version != 1 else None, detail_save=detail_save)
     port.click(tree, confirm)
     clicked = ctx.worker.now().isoformat()
     if ctx.version == 5:
@@ -362,20 +366,32 @@ class MayiUiaWriteExecutor:
         output = ctx.outputs[ctx.index]
         output.update(observed_price_before_action=format(card.price, ".2f"), observed_inventory_before_action=card.inventory)
         if action == "set_online":
-            changes = {}
+            changes = []
             if item.get("target_price") is not None and _number(item["target_price"]) != card.price:
-                changes["price"] = _number(item["target_price"])
+                changes.append(("price", _number(item["target_price"])))
             if item.get("target_inventory") is not None and item["target_inventory"] != card.inventory:
-                changes["inventory"] = item["target_inventory"]
+                changes.append(("inventory", item["target_inventory"]))
             if changes:
-                operation = "edit" if len(changes) == 2 else next(iter(changes))
-                _submit(ctx, port, item, card, operation, changes, detail_save=True)
-                after = _locate(port, item)
-                _require(after.status == "offline" and after.price == changes.get("price", card.price)
-                         and after.inventory == changes.get("inventory", card.inventory), "MAYI_DETAIL_READBACK_MISMATCH")
-                card = after
-                output.update(detail_effect_state="VERIFIED", observed_price_after_detail_save=format(card.price, ".2f"),
-                              observed_inventory_after_detail_save=card.inventory)
+                # Mayi's full '编辑商品' form disables the supply-price EditControl (chevron sub-flow),
+                # so dual-field detail updates apply the verified card dialogs sequentially under one
+                # durable DETAIL_SAVE_INTENT_RECORDED boundary without ever opening '上架' on partial drift.
+                for operation, target_value in changes:
+                    _submit(ctx, port, item, card, operation, {operation: target_value}, detail_save=True)
+                    after = _locate(port, item)
+                    expected_price = target_value if operation == "price" else card.price
+                    expected_inventory = target_value if operation == "inventory" else card.inventory
+                    _require(
+                        after.status == "offline"
+                        and after.price == expected_price
+                        and after.inventory == expected_inventory,
+                        "MAYI_DETAIL_READBACK_MISMATCH",
+                    )
+                    card = after
+                output.update(
+                    detail_effect_state="VERIFIED",
+                    observed_price_after_detail_save=format(card.price, ".2f"),
+                    observed_inventory_after_detail_save=card.inventory,
+                )
         if action == "update_exposure":
             _submit(ctx, port, item, card, "inventory", {"inventory": item["target_inventory"]})
         else:
@@ -430,26 +446,36 @@ class LiveMayiUiaWritePort:
             if exc.code != "WINDOWS_UIA_TARGET_WINDOW_UNAVAILABLE":
                 raise
         else:
-            if abandoned:
-                # Re-enter through the native capsule if a crashed writer left
-                # its edit page or a recognised Mayi dialog over the footer.
-                active = driver._active_nodes(nodes)
-                dialog = any("van-dialog" in n.control.ClassName.split() for n in active)
-                if dialog:
-                    driver._activate()
-                    view = self.snapshot()
-                    body = view.children(_one(view.dialogs))
-                    labels = [view.name(i) for i in view.text_nodes(body)]
-                    recognised = (labels[:1] in (["修改价格"], ["修改库存"]) and
-                                  {"当前商品:", "当前等级:"}.issubset(labels))
-                    recognised |= (len(labels) == 4 and labels[0] == "提示" and
-                                   bool(re.fullmatch(r"您确定[上下]架【[ABCDEO]级 [^【】]+】吗？", labels[1])))
-                    _require(recognised and labels[-2:] == ["取消", "确认"], "MAYI_UNEXPECTED_DIALOG")
-                if dialog or (any(n.name == "编辑商品" for n in nodes) and
-                              {"供货价格", "商品库存", "选择商品"}.issubset(n.name for n in active)):
-                    driver._activate()
-                    driver._reenter_miniapp()
-                    nodes = driver._refresh()
+            # Re-enter through the native capsule if a crashed or cleanly aborted
+            # writer left a recognised Mayi write dialog or the edit form open over
+            # the footer. Any unmodeled dialog still fails with MAYI_UNEXPECTED_DIALOG.
+            active = driver._active_nodes(nodes)
+            dialog = any("van-dialog" in n.control.ClassName.split() for n in active)
+            if dialog:
+                driver._activate()
+                view = self.snapshot()
+                body = view.children(_one(view.dialogs))
+                labels = [view.name(i) for i in view.text_nodes(body)]
+                recognised = (
+                    labels[:1] in (["修改价格"], ["修改库存"])
+                    and {"当前商品:", "当前等级:"}.issubset(labels)
+                )
+                recognised |= (
+                    len(labels) == 4
+                    and labels[0] == "提示"
+                    and bool(re.fullmatch(r"您确定[上下]架【[ABCDEO]级 [^【】]+】吗？", labels[1]))
+                )
+                _require(recognised and labels[-2:] == ["取消", "确认"], "MAYI_UNEXPECTED_DIALOG")
+            on_edit_page = (
+                any(n.name == "编辑商品" for n in nodes)
+                and {"供货价格", "商品库存", "选择商品"}.issubset(n.name for n in active)
+            )
+            if dialog or on_edit_page:
+                driver._activate()
+                driver._reenter_miniapp()
+                nodes = driver._refresh()
+            elif abandoned:
+                driver._activate()
             self._no_popup(nodes)
         driver.open_home_read_only()
         _require(self.check_home_ready(), "MAYI_HOME_UNCONFIRMED")
@@ -499,64 +525,164 @@ class LiveMayiUiaWritePort:
         self._controls = nodes
         return Tree(records)
 
+    @staticmethod
+    def _active_signature(view):
+        return [
+            (n["control_type"], n["name"], n["class_name"], n["value"], n["is_enabled"])
+            for i in view.active
+            for n in (view.nodes[i],)
+            if n["control_type"] in {"TextControl", "EditControl", "ButtonControl"}
+            or "van-dialog" in n["class_name"].split()
+            or "van-popup" in n["class_name"].split()
+        ]
+
+    @staticmethod
+    def _target_key(view, node):
+        n = view.nodes[node]
+        return (n["control_type"], n["class_name"], n["name"], n["value"], n["is_enabled"])
+
+    @staticmethod
+    def _rebind_node(view, key, ordinal, expected_count):
+        matches = [
+            i for i in view.active
+            if (view.nodes[i]["control_type"], view.nodes[i]["class_name"], view.nodes[i]["name"]) == key
+        ]
+        _require(len(matches) == expected_count, "MAYI_UI_CHANGED")
+        return matches[ordinal]
+
+    def _settle_target(self, tree, node, key, ordinal, expected_count, original):
+        prev_rect = tree.nodes[node]["rect"]
+        for _ in range(6):
+            self.driver.sleeper(0.15)
+            fresh = self.snapshot()
+            _require(self._active_signature(fresh) == original, "MAYI_UI_CHANGED")
+            node = self._rebind_node(fresh, key, ordinal, expected_count)
+            rect = fresh.nodes[node]["rect"]
+            if rect == prev_rect:
+                return fresh, node
+            prev_rect = rect
+            tree = fresh
+        raise UiaExecutionError("MAYI_UI_CHANGED")
+
+    def _settle_transition(self):
+        def layout(view):
+            return [
+                (n["control_type"], n["name"], n["class_name"], n["rect"])
+                for i in view.active
+                for n in (view.nodes[i],)
+                if n["control_type"] in {"ButtonControl", "EditControl"}
+            ]
+
+        prev = self.snapshot()
+        prev_sig, prev_layout = self._active_signature(prev), layout(prev)
+        for _ in range(8):
+            self.driver.sleeper(0.15)
+            fresh = self.snapshot()
+            sig, cur_layout = self._active_signature(fresh), layout(fresh)
+            if sig == prev_sig and cur_layout == prev_layout:
+                return
+            prev_sig, prev_layout = sig, cur_layout
+
     def guard(self, tree, node):
-        # Reject a changed tree, a disabled or covered target, and any other
-        # foreground window. Never focus a control or click stale coordinates.
+        # Reject a semantically changed active page, moved/disabled/occluded
+        # target, or lost foreground window. Ignore inactive background frames
+        # and lazy-loaded image jitter outside the target control.
         fresh = self.snapshot()
-        _require(fresh.nodes == tree.nodes, "MAYI_UI_CHANGED")
+        _require(self._active_signature(fresh) == self._active_signature(tree), "MAYI_UI_CHANGED")
+        _require(node < len(fresh.nodes), "MAYI_UI_CHANGED")
+        _require(
+            self._target_key(fresh, node) == self._target_key(tree, node)
+            and fresh.nodes[node]["rect"] == tree.nodes[node]["rect"],
+            "MAYI_UI_CHANGED",
+        )
         target = self._controls[node]
         _require(target.visible and target.control.IsEnabled, "MAYI_TARGET_UNAVAILABLE")
         x, y = map(int, target.center)
         sdk = self.driver.sdk
         hit = sdk.ControlFromPoint(x, y)
-        while hit is not None and not sdk.ControlsAreSame(hit, target.control):
-            hit = hit.GetParentControl()
         _require(hit is not None, "MAYI_TARGET_OCCLUDED")
+        # In WeChat WMPF, ControlFromPoint commonly resolves to an ancestor host
+        # container (e.g. DocumentControl 'AppIndex' above Page-Frame) inside the
+        # Mayi window. Walk all ancestors up to fresh.nodes[0] (the Mayi window);
+        # external windows and sibling overlays inside Mayi still fail occlusion.
+        ancestors = []
+        idx = node
+        while idx is not None:
+            ancestors.append(self._controls[idx].control)
+            idx = fresh.nodes[idx]["parent"]
+        matched = any(sdk.ControlsAreSame(hit, anc) for anc in ancestors)
+        if not matched:
+            cursor = hit
+            for _ in range(20):
+                cursor = cursor.GetParentControl()
+                if cursor is None:
+                    break
+                if sdk.ControlsAreSame(cursor, target.control):
+                    matched = True
+                    break
+        _require(matched, "MAYI_TARGET_OCCLUDED")
         self.driver._require_foreground()
 
     def click(self, tree, node):
         if not tree.dialogs and tree.kind(node) == "TextControl":
-            tree = self._reveal_card_control(tree, node)
+            tree, node = self._reveal_card_control(tree, node)
         self.guard(tree, node)
         self._controls[node].control.Click(simulateMove=False, waitTime=0)
         # Transitions are asynchronous. Observe only, never repeat the click.
         closing = tree.name(node) in {"确认", "确定", "取消"}
-        for _ in range(30):
+        for _ in range(50):
             nodes = self.driver._refresh()
             self.driver._require_foreground()
             active = self.driver._active_nodes(nodes)
             modal = any("van-dialog" in n.control.ClassName.split() for n in active)
             editing = any(n.name == "供货价格" for n in active)
             if closing and not modal and not editing and any(n.name == "商品名称搜索" for n in active):
+                self._settle_transition()
                 return
             if not closing and (modal or editing):
+                self._settle_transition()
                 return
             self.driver.sleeper(0.1)
         raise UiaExecutionError("MAYI_TRANSITION_UNCONFIRMED")
 
     def _reveal_card_control(self, tree, node):
         # Materialising the list restores HOME. A unique target may still be
-        # below the viewport. Only scroll while the entire semantic tree is stable.
+        # below the viewport. Scroll while active semantic controls stay stable,
+        # then wait for smooth-scroll deceleration to settle before guard().
         scroll = _one(i for i in tree.active if tree.has_class(i, "scroll"))
-        def signature(view):
-            return [(n["parent"], n["control_type"], n["name"], n["class_name"], n["value"], n["is_enabled"])
-                    for n in view.nodes]
-        original = signature(tree)
-        for _ in range(40):
+        original = self._active_signature(tree)
+        key = (tree.nodes[node]["control_type"], tree.nodes[node]["class_name"], tree.nodes[node]["name"])
+        matches = [
+            i for i in tree.active
+            if (tree.nodes[i]["control_type"], tree.nodes[i]["class_name"], tree.nodes[i]["name"]) == key
+        ]
+        _require(node in matches, "MAYI_UI_CHANGED")
+        ordinal, expected_count = matches.index(node), len(matches)
+        prev_top = None
+        for _ in range(60):
             rect = tree.nodes[node]["rect"]
             viewport = tree.nodes[scroll]["rect"]
-            if viewport[1] < (rect[1] + rect[3]) / 2 < min(viewport[3], tree.nodes[0]["rect"][3]):
-                return tree
-            _require(signature(self.snapshot()) == original, "MAYI_UI_CHANGED")
+            win_bottom = min(viewport[3], tree.nodes[0]["rect"][3])
+            comfortably_visible = viewport[1] + 40 <= rect[1] and rect[3] <= win_bottom - 60
+            fully_inside = viewport[1] + 4 <= rect[1] and rect[3] <= win_bottom - 8
+            at_scroll_end = prev_top is not None and rect[1] == prev_top
+            if comfortably_visible or (fully_inside and at_scroll_end):
+                return self._settle_target(tree, node, key, ordinal, expected_count, original)
+            prev_top = rect[1]
             self.driver.scroll_listing_read_only()
             tree = self.snapshot()
-            _require(signature(tree) == original, "MAYI_UI_CHANGED")
+            _require(self._active_signature(tree) == original, "MAYI_UI_CHANGED")
+            node = self._rebind_node(tree, key, ordinal, expected_count)
+            scroll = _one(i for i in tree.active if tree.has_class(i, "scroll"))
         raise UiaExecutionError("MAYI_TARGET_UNAVAILABLE")
 
     def fill(self, tree, node, value):
         # ValuePattern addresses the verified edit directly, including fields
         # below the fold in the full edit form. No keyboard or clipboard input.
-        _require(self.snapshot().nodes == tree.nodes, "MAYI_UI_CHANGED")
+        fresh = self.snapshot()
+        _require(self._active_signature(fresh) == self._active_signature(tree), "MAYI_UI_CHANGED")
+        _require(node < len(fresh.nodes) and self._target_key(fresh, node) == self._target_key(tree, node),
+                 "MAYI_UI_CHANGED")
         control = self._controls[node].control
         _require(control.ControlTypeName == "EditControl" and control.IsEnabled and not control.IsPassword,
                  "MAYI_INPUT_UNAVAILABLE")

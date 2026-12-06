@@ -48,7 +48,9 @@ def test_original_captures():
         tree = Tree(nodes(prefix + "_edit_modal"))
         fields, confirm = _edit_form(tree, card)
         assert Decimal(tree.nodes[fields["price"]]["value"].strip("￥")) == card.price
+        assert not tree.nodes[fields["price"]]["is_enabled"]
         assert int(tree.nodes[fields["inventory"]]["value"]) == card.inventory
+        assert tree.nodes[fields["inventory"]]["is_enabled"]
         assert tree.name(confirm) == "确定"
     for stem, card, op in (("offline_confirm_modal", c, "下架"), ("offline_confirm_modal_d", d, "下架"),
                            ("online_confirm_modal", c, "上架")):
@@ -191,7 +193,7 @@ class Replay:
             label = next(tree.name(i) for i in range(node - 1, tree.frame, -1)
                          if tree.name(i) in {"供货价格", "商品库存"})
             field = "price" if label == "供货价格" else "inventory"
-        assert tree.kind(node) == "EditControl"
+        assert tree.kind(node) == "EditControl" and tree.nodes[node]["is_enabled"]
         self.edits[field] = value
         self.modal[node]["value"] = value
         self.events.append("fill " + field)
@@ -268,14 +270,14 @@ def test_price(tmp_path, version, status):
     assert replay.confirmed == [("price", "SUBMIT_INTENT_RECORDED")]
 
 
-@pytest.mark.parametrize(("price", "stock", "op"), [
-    ("18.00", 0, None), ("19.00", 0, "price"), ("18.00", 3, "inventory"), ("19.00", 3, "edit"),
+@pytest.mark.parametrize(("price", "stock", "ops"), [
+    ("18.00", 0, ()), ("19.00", 0, ("price",)), ("18.00", 3, ("inventory",)), ("19.00", 3, ("price", "inventory")),
 ])
-def test_set_online(tmp_path, price, stock, op):
+def test_set_online(tmp_path, price, stock, ops):
     replay = Replay(status="offline")
     request = listing_request(replay, "set_online", target_price=price, target_inventory=stock)
     result = run(tmp_path, replay, request)
-    expected = [(op, "DETAIL_SAVE_INTENT_RECORDED")] if op else []
+    expected = [(op, "DETAIL_SAVE_INTENT_RECORDED") for op in ops]
     assert replay.confirmed == expected + [("上架", "ACTION_INTENT_RECORDED")], result
     item, = result["items"]
     assert (item["operation_result"], item["actual_status"], item["actual_inventory"], item["actual_price"]) == (
@@ -449,12 +451,30 @@ def test_detail_save_readback_failure_never_opens_online_dialog(tmp_path):
     replay.fault = "stale"
     request = listing_request(replay, "set_online", target_price="20.00", target_inventory=8)
     item, = run(tmp_path, replay, request)["items"]
-    assert (item["operation_result"], item["detail_effect_state"]) == ("NEEDS_RECONCILIATION", "UNKNOWN")
-    assert replay.confirmed == [("edit", "DETAIL_SAVE_INTENT_RECORDED")]
+    assert (item["operation_result"], item["detail_effect_state"], item["listing_effect_state"]) == (
+        "NEEDS_RECONCILIATION", "UNKNOWN", "NOT_STARTED")
+    assert replay.confirmed == [("price", "DETAIL_SAVE_INTENT_RECORDED")]
     assert "上架" not in replay.events
 
 
-def test_abandoned_live_port_refuses_unknown_dialog_before_reentry():
+def test_dual_detail_second_dialog_failure_marks_detail_unknown_and_never_opens_online(tmp_path):
+    class SecondStepFailReplay(Replay):
+        def guard(self, tree, node):
+            if self.operation == "inventory" and tree.name(node) == "确认":
+                raise UiaExecutionError("WINDOWS_UIA_FOCUS_CHANGED")
+            super().guard(tree, node)
+
+    replay = SecondStepFailReplay(status="offline")
+    request = listing_request(replay, "set_online", target_price="20.00", target_inventory=8)
+    item, = run(tmp_path, replay, request)["items"]
+    assert (item["operation_result"], item["detail_effect_state"], item["listing_effect_state"]) == (
+        "NEEDS_RECONCILIATION", "UNKNOWN", "NOT_STARTED")
+    assert replay.confirmed == [("price", "DETAIL_SAVE_INTENT_RECORDED")]
+    assert "上架" not in replay.events
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_live_port_refuses_unknown_dialog_before_reentry(abandoned):
     from unittest.mock import Mock
 
     records = nodes("offline_confirm_modal")
@@ -466,9 +486,86 @@ def test_abandoned_live_port_refuses_unknown_dialog_before_reentry():
     ]
     port.snapshot = lambda: Tree(records)
     with pytest.raises(UiaExecutionError, match="MAYI_UNEXPECTED_DIALOG"):
-        port.prepare_home(abandoned=True)
+        port.prepare_home(abandoned=abandoned)
     port.driver._reenter_miniapp.assert_not_called()
     port.driver.open_home_read_only.assert_not_called()
 
 
+@pytest.mark.parametrize("fixture", ["waiting_edit_modal", "waiting_price_modal"])
+def test_live_port_resets_recognised_leftover_screen_even_when_not_abandoned(fixture):
+    from unittest.mock import Mock
 
+    records = nodes(fixture)
+    clean = [SimpleNamespace(name="今日供应", visible=True, kind="TextControl", control=SimpleNamespace(ClassName=""))]
+    leftover = [
+        SimpleNamespace(name=n["name"], visible=True, kind=n["control_type"], control=SimpleNamespace(ClassName=n["class_name"]))
+        for n in records
+    ]
+    port = object.__new__(LiveMayiUiaWritePort)
+    port.driver = Mock()
+    port.driver._refresh.side_effect = [leftover, clean]
+    port.driver._active_nodes.side_effect = lambda ns: ns
+    port.snapshot = lambda: Tree(records)
+    port.check_home_ready = lambda: True
+    port.prepare_home(abandoned=False)
+    port.driver._reenter_miniapp.assert_called_once()
+    port.driver.open_home_read_only.assert_called_once()
+
+
+def test_live_port_guard_and_reveal_settle_ignore_non_semantic_jitter():
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    base = nodes("online_list")
+    tree = Tree(base)
+    card_price = _list_cards(tree, "online")[0][1]["price"]
+
+    # 1. guard() ignores off-target ImageControl name jitter when active semantics & target rect hold,
+    #    and accepts WMPF ControlFromPoint hitting target ancestors up to the Mayi window (including
+    #    DocumentControl 'AppIndex' above Page-Frame) while rejecting siblings and external windows.
+    jitter = deepcopy(base)
+    img_idx = next(i for i in tree.active if jitter[i]["control_type"] == "ImageControl")
+    jitter[img_idx]["name"] = "要获取缺失的图片说明，请打开上下文菜单。"
+    port = object.__new__(LiveMayiUiaWritePort)
+    port.driver = Mock()
+    port._controls = [
+        SimpleNamespace(
+            visible=True,
+            center=(10, 10),
+            control=SimpleNamespace(IsEnabled=True, idx=i, GetParentControl=lambda: None),
+        )
+        for i in range(len(jitter))
+    ]
+    parent_ctrl = port._controls[tree.nodes[card_price]["parent"]].control
+    app_index_idx = next(i for i, n in enumerate(jitter) if n["control_type"] == "DocumentControl" and n["name"] == "AppIndex")
+    port.driver.sdk.ControlsAreSame.side_effect = lambda a, b: a is b
+    port.snapshot = lambda: Tree(jitter)
+    for anc_ctrl in (parent_ctrl, port._controls[app_index_idx].control):
+        port.driver.sdk.ControlFromPoint.return_value = anc_ctrl
+        port.guard(tree, card_price)
+
+    sibling_idx = next(i for i in tree.active if i != card_price and tree.kind(i) == "TextControl")
+    for bad_hit in (
+        SimpleNamespace(GetParentControl=lambda: None),
+        port._controls[sibling_idx].control,
+    ):
+        port.driver.sdk.ControlFromPoint.return_value = bad_hit
+        with pytest.raises(UiaExecutionError, match="MAYI_TARGET_OCCLUDED"):
+            port.guard(tree, card_price)
+    port.driver.sdk.ControlFromPoint.return_value = port._controls[card_price].control
+
+    # 2. guard() still rejects target rect movement or semantic text change with MAYI_UI_CHANGED.
+    moved = deepcopy(base)
+    moved[card_price]["rect"] = [r + 5 for r in moved[card_price]["rect"]]
+    port.snapshot = lambda: Tree(moved)
+    with pytest.raises(UiaExecutionError, match="MAYI_UI_CHANGED"):
+        port.guard(tree, card_price)
+
+    # 3. _reveal_card_control settles smooth-scroll deceleration until 2 consecutive identical rects.
+    scrolling = deepcopy(base)
+    settled = deepcopy(base)
+    scrolling[card_price]["rect"] = [r + 20 for r in base[card_price]["rect"]]
+    snaps = iter([Tree(scrolling), Tree(settled), Tree(settled)])
+    port.snapshot = lambda: next(snaps)
+    settled_tree, settled_node = port._reveal_card_control(tree, card_price)
+    assert settled_node == card_price and settled_tree.nodes[settled_node]["rect"] == settled[card_price]["rect"]
