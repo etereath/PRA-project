@@ -776,3 +776,18 @@ def test_jincheng_desktop_preserves_seconds_and_ignores_mask_close(tmp_path):
         sdk=SimpleNamespace(ControlFromPoint=lambda x, y: closed.control),
     )
     JinchengWindowsWritePort(mock_desktop, tmp_path / "isolated.sqlite3")._document()
+
+    class COMError(Exception):
+        pass
+
+    calls = {"n": 0}
+
+    def flaky_nodes():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise COMError("stale WMPF frame")
+        return nodes
+
+    flaky_desktop = SimpleNamespace(**{**mock_desktop.__dict__, "nodes": flaky_nodes})
+    JinchengWindowsWritePort(flaky_desktop, tmp_path / "isolated.sqlite3")._document()
+    assert calls["n"] == 2

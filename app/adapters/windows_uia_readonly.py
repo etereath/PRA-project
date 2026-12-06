@@ -171,9 +171,9 @@ class ReadOnlyDesktop:
                 return result
             except Exception as exc:
                 if (
-                    getattr(exc, "hresult", None) not in {-2147220991, 0x80040201}
-                    or attempt == 2
-                ):
+                    type(exc).__name__ != "COMError"
+                    and getattr(exc, "hresult", None) not in {-2147220991, 0x80040201}
+                ) or attempt == 2:
                     raise
                 self.sleep(0.15)
         raise ReadFailure("TREE_UNSTABLE")

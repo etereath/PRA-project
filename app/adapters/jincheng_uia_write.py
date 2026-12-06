@@ -270,21 +270,56 @@ class JinchengWindowsWritePort:
                 self.desktop.sleep(0.25)
         raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
 
+    def _snapshot_document(self):
+        """Read-only capture of active Page-Frame and overlay state, retrying stale WMPF handles."""
+        for attempt in range(4):
+            try:
+                live = self.desktop.nodes()
+                frame, descendants = self.desktop.document(live)
+                if any(n.visible and n.kind == "WindowControl" for n in live[1:]):
+                    raise UiaExecutionError("JINCHENG_UNEXPECTED_WINDOW")
+                overlay_index = self._active_overlay(live, frame, descendants)
+                if overlay_index is not None:
+                    modal = []
+                    for child in descendants[overlay_index + 1 :]:
+                        if child.depth <= descendants[overlay_index].depth:
+                            break
+                        if child.visible and child.kind in {"TextControl", "ButtonControl"}:
+                            modal.append(child)
+                    return None, None, modal
+                controls = [frame, *descendants]
+                edit_page = any(n.kind == "TextControl" and n.name == "供货价(元)" for n in descendants)
+                parents = {}
+                nodes = []
+                for i, control in enumerate(controls):
+                    value = None
+                    if edit_page and control.kind == "EditControl" and not control.control.IsPassword:
+                        pattern = control.control.GetValuePattern()
+                        value = pattern.Value if pattern else None
+                    nodes.append(
+                        dict(
+                            parent=parents.get(control.depth - 1),
+                            name=control.name,
+                            control_type=control.kind,
+                            rect=control.rect,
+                            value=value,
+                            is_enabled=control.control.IsEnabled,
+                        )
+                    )
+                    parents[control.depth] = i
+                self.desktop.foreground()
+                return controls, {"nodes": nodes}, None
+            except Exception as exc:
+                if type(exc).__name__ != "COMError" or attempt == 3:
+                    raise
+                self.desktop.sleep(0.25)
+        raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
+
     def _document(self, *, card_confirmation=None, price_diff_action=None):
-        live = self.desktop.nodes()
-        frame, descendants = self.desktop.document(live)
-        if any(n.visible and n.kind == "WindowControl" for n in live[1:]):
-            raise UiaExecutionError("JINCHENG_UNEXPECTED_WINDOW")
         # The provider keeps hidden dialog templates in the tree. Check both
         # explicit mask-open classes and central hit-testing before acting.
-        overlay_index = self._active_overlay(live, frame, descendants)
-        if overlay_index is not None:
-            modal = []
-            for child in descendants[overlay_index + 1 :]:
-                if child.depth <= descendants[overlay_index].depth:
-                    break
-                if child.visible and child.kind in {"TextControl", "ButtonControl"}:
-                    modal.append(child)
+        controls, tree, modal = self._snapshot_document()
+        if modal is not None:
             modal_texts = [n.name for n in modal if n.name not in {"", "\ue7aa"}]
             if price_diff_action in {"确认无误", "重新修改"} and tuple(modal_texts) == _PRICE_DIFF_MODAL:
                 self._click(
@@ -304,28 +339,7 @@ class JinchengWindowsWritePort:
             if price_diff_action is not None:
                 raise UiaExecutionError("JINCHENG_MODAL_UNCONFIRMED")
             raise UiaExecutionError("JINCHENG_MODAL_PRESENT")
-        controls = [frame, *descendants]
-        edit_page = any(n.kind == "TextControl" and n.name == "供货价(元)" for n in descendants)
-        parents = {}
-        nodes = []
-        for i, control in enumerate(controls):
-            value = None
-            if edit_page and control.kind == "EditControl" and not control.control.IsPassword:
-                pattern = control.control.GetValuePattern()
-                value = pattern.Value if pattern else None
-            nodes.append(
-                dict(
-                    parent=parents.get(control.depth - 1),
-                    name=control.name,
-                    control_type=control.kind,
-                    rect=control.rect,
-                    value=value,
-                    is_enabled=control.control.IsEnabled,
-                )
-            )
-            parents[control.depth] = i
-        self.desktop.foreground()
-        return controls, {"nodes": nodes}
+        return controls, tree
 
     def _on_target(self, node):
         """A covered or off-viewport control must never receive a mouse click."""
