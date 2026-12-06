@@ -240,6 +240,7 @@ def test_only_active_item_confirmation_can_submit(tmp_path, bulk):
 
     desktop = SimpleNamespace(
         nodes=lambda: controls,
+        window=controls[0].control,
         document=ReadOnlyDesktop.document,
         sdk=SimpleNamespace(ControlFromPoint=from_point),
         foreground=lambda: None,
@@ -253,6 +254,45 @@ def test_only_active_item_confirmation_can_submit(tmp_path, bulk):
     else:
         port._document(card_confirmation=(row, "上架"))
         assert clicks == [971]
+
+
+def test_wmpf_hit_must_be_on_target_lineage_inside_jincheng_window(tmp_path):
+    nodes = []
+
+    def add(parent, name, kind, rect):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            Element=SimpleNamespace(GetRuntimeId=lambda: [idx]),
+            GetParentControl=lambda: parent.control if parent else None,
+            IsEnabled=True,
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    host = add(root, "Chrome Legacy Window", "PaneControl", full)
+    app = add(host, "AppIndex", "DocumentControl", full)
+    frame = add(app, "Page-Frame", "DocumentControl", full)
+    target = add(frame, "编辑", "ButtonControl", (20, 100, 100, 150))
+    child = add(target, "编辑", "TextControl", target.rect)
+    overlay = add(frame, "", "GroupControl", full)
+    overlay_text = add(overlay, "提示", "TextControl", target.rect)
+    sibling = add(app, "Other frame", "PaneControl", full)
+    external = add(None, "AppIndex", "DocumentControl", full)
+    desktop = SimpleNamespace(window=root.control, nodes=lambda: nodes[:-1], document=ReadOnlyDesktop.document,
+                              foreground=lambda: None, sdk=SimpleNamespace(ControlFromPoint=lambda x, y: hit.control))
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    for hit in (target, child, frame, app, host, root):
+        port._on_target(target)
+        port._document()
+    for hit in (sibling, external, overlay, overlay_text):
+        with pytest.raises(UiaExecutionError, match="JINCHENG_CONTROL_OCCLUDED"):
+            port._on_target(target)
+        code = "JINCHENG_MODAL_PRESENT" if hit in (overlay, overlay_text) else "JINCHENG_ACTIVE_FRAME_UNCONFIRMED"
+        with pytest.raises(UiaExecutionError, match=code):
+            port._document()
 
 
 def request_for(action, rows):

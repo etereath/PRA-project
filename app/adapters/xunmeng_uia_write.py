@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from typing import Protocol
 
-from app.adapters.xunmeng_products import PLATFORM, Product, Tree, parse_product_list
+from app.adapters.uia_sales import WINDOWS
+from app.adapters.windows_uia_readonly import ReadOnlyDesktop
+from app.adapters.xunmeng_products import PLATFORM, Product, Tree, _card, parse_product_list
+from app.repositories.sqlite_runtime_repository import SQLiteRuntimeRepository
 from app.services.uia_write_worker import UiaExecutionError
+from app.services.xunmeng_runtime import XunmengRuntime
 from app.shadowbot_contract_primitives import sha256_json
 
 SWITCH_UNKNOWN = "XUNMENG_SWITCH_STATE_UNCONFIRMED"
@@ -170,6 +175,521 @@ def _price_input(nodes):
     _one((n for n in nodes if n["control_type"] == "ButtonControl" and n["name"].strip() == "确认"
           and n.get("is_enabled") is True), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
     return _input_index(tree, range(len(nodes)), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
+
+
+def _named(tree, name, kind, indices=None):
+    return [i for i in (range(len(tree.nodes)) if indices is None else indices)
+            if tree.nodes[i]["control_type"] == kind and tree.nodes[i]["name"].strip() == name]
+
+
+def _lineage(tree, i):
+    while i is not None:
+        yield i
+        i = tree.nodes[i]["parent"]
+
+
+def _price_box(tree):
+    code = "XUNMENG_PRICE_DIALOG_UNCONFIRMED"
+    box = _one((i for i, n in enumerate(tree.nodes) if n["visible"] and
+                n["control_type"] == "GroupControl" and tree.has_class(i, "u-mode-center-box")), code)
+    parent = tree.nodes[box]["parent"]
+    if (parent is None or not tree.has_class(parent, "u-drawer-content") or
+            not any(tree.has_class(i, "u-drawer") for i in _lineage(tree, parent))):
+        raise UiaExecutionError(code)
+    indices = list(tree.branch(box))
+    visible = [i for i in indices if tree.nodes[i]["visible"]]
+    texts = tree.texts(visible)
+    if (not any(re.fullmatch(r"供货价（当前排名：[0-9]+）", s) for s in texts)
+            or "元/扎" not in texts or "￥" not in texts):
+        raise UiaExecutionError(code)
+    confirm = _one(_named(tree, "确认", "ButtonControl", visible), code)
+    field = _input_index(tree, indices, code)
+    # The editable amount sits between its currency and unit. A future input
+    # inside a bid suggestion must not qualify even if it is the only edit.
+    amount = field
+    while tree.nodes[tree.nodes[amount]["parent"]]["control_type"] == "EditControl":
+        amount = tree.nodes[amount]["parent"]
+    siblings = tree.children[tree.nodes[amount]["parent"]]
+    pos = siblings.index(amount)
+    if (not 0 < pos < len(siblings)-1 or tree.texts(tree.branch(siblings[pos-1])) != ["￥"]
+            or tree.texts(tree.branch(siblings[pos+1])) != ["元/扎"]):
+        raise UiaExecutionError(code)
+    if (not tree.has_class(confirm, "u-btn") or not tree.nodes[confirm]["is_enabled"]
+            or field not in visible or not tree.nodes[field]["is_enabled"]):
+        raise UiaExecutionError(code)
+    return box
+
+
+def extract_price_dialog_subtree(nodes):
+    tree = Tree.supplier_window(nodes)
+    root = _price_box(tree)
+    indices = list(tree.branch(root))
+    local = {i: j for j, i in enumerate(indices)}
+    return [dict(nodes[i], parent=local.get(nodes[i]["parent"]), depth=nodes[i]["depth"] - nodes[root]["depth"])
+            for i in indices]
+
+
+def _search_empty(tree):
+    code = "XUNMENG_SEARCH_UNCONFIRMED"
+    label = _one(_named(tree, "搜索", "TextControl"), code)
+    action = tree.nodes[label]["parent"]
+    siblings = tree.children[tree.nodes[action]["parent"]]
+    pos = siblings.index(action)
+    if not pos or tree.nodes[siblings[pos-1]]["control_type"] != "EditControl":
+        raise UiaExecutionError(code)
+    field = _input_index(tree, tree.branch(siblings[pos-1]), code)
+    value = tree.nodes[field]["value"]
+    if not isinstance(value, str):
+        raise UiaExecutionError(code)
+    if value != "":
+        raise UiaExecutionError("XUNMENG_FILTERED_LIST")
+
+
+class LiveXunmengWritePort:
+    """Native interactions under the queue worker's existing desktop lease."""
+
+    def __init__(self, runtime_db_path):
+        if os.name != "nt":
+            raise UiaExecutionError("XUNMENG_WINDOWS_REQUIRED")
+        import uiautomation as sdk
+
+        sdk.Logger.SetLogFile("")
+        self.desktop = ReadOnlyDesktop(sdk, WINDOWS["xunmeng"])
+        self.runtime_db_path = runtime_db_path
+        self._price_open = False
+        self._price = None
+        self._listing = self._staged = None
+
+    def _activate(self):
+        if self.desktop.activated:
+            self.desktop.foreground()
+            return
+        root = self.desktop.nodes()[0]
+        lft, top, right, bottom = root.rect
+        if right <= lft or bottom <= top:
+            import ctypes
+            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(root.control.NativeWindowHandle), 9)
+        self.desktop.activate_once()
+
+    def _capture(self):
+        self.desktop.foreground()
+        live = self.desktop.nodes()
+        nodes, parents = [], {}
+        for n in live:
+            control = n.control
+            pattern = control.GetValuePattern() if n.kind == "EditControl" and not control.IsPassword else None
+            toggle = control.GetTogglePattern() if hasattr(control, "GetTogglePattern") else None
+            nodes.append(dict(parent=parents.get(n.depth-1), depth=n.depth, name=n.name,
+                              class_name=control.ClassName, control_type=n.kind, visible=n.visible,
+                              rect=n.rect, is_enabled=bool(control.IsEnabled), value=pattern.Value if pattern else None,
+                              toggle_state=toggle.ToggleState if toggle else None,
+                              runtime_id=tuple(control.Element.GetRuntimeId()) if n.kind == "EditControl" else None))
+            parents[n.depth] = len(nodes)-1
+        self.desktop.foreground()
+        self._live = live
+        return Tree.supplier_window(nodes)
+
+    @staticmethod
+    def _overlays(tree, *, allowed=None):
+        """A recognized panel may share its enclosing drawer with its backdrop."""
+        permitted = set()
+        if allowed is not None:
+            permitted.update(_lineage(tree, allowed))
+            permitted.update(_named(tree, "提示", "TextControl", tree.branch(allowed)))
+            for drawer in (i for i in _lineage(tree, allowed) if tree.has_class(i, "u-drawer")):
+                permitted.update(j for j in tree.children[drawer] if tree.has_class(j, "u-mask"))
+        classes = {"u-mask", "u-mask-show", "u-drawer", "u-mode-center-box", "u-modal", "u-popup",
+                   "weui-mask", "weui-dialog", "van-dialog", "dialog", "modal", "popup"}
+        for i, n in enumerate(tree.nodes[1:], 1):
+            if not n["visible"]:
+                continue
+            if n["control_type"] == "WindowControl" or (i not in permitted and (
+                    n["control_type"] == "DialogControl" or classes.intersection(n["class_name"].split())
+                    or n["name"].strip() == "提示")):
+                raise UiaExecutionError("XUNMENG_UNEXPECTED_DIALOG")
+
+    def _clean(self):
+        tree = self._capture()
+        self._overlays(tree)
+        return tree
+
+    @staticmethod
+    def _bounds(tree, index, margins):
+        left, top, right, bottom = tree.nodes[0]["rect"]
+        top += margins[0]
+        bottom -= margins[1]
+        for i in _lineage(tree, index):
+            if tree.has_class(i, "wx-scroll-view"):
+                a, b, c, d = tree.nodes[i]["rect"]
+                left, top, right, bottom = max(a, left), max(b+2, top), min(c, right), min(d-2, bottom)
+        return left, top, right, bottom
+
+    def _guard_click(self, tree, index, margins=(8, 8)):
+        self.desktop.foreground()
+        node = self._live[index]
+        x, y = map(int, node.center)
+        a, b, c, d = self._bounds(tree, index, margins)
+        rect = node.control.BoundingRectangle
+        if (not node.visible or node.control.IsOffscreen or not node.control.IsEnabled
+                or (rect.left, rect.top, rect.right, rect.bottom) != tuple(node.rect)
+                or not (a < x < c and b <= y <= d)):
+            raise UiaExecutionError("XUNMENG_TARGET_UNAVAILABLE")
+        sdk = self.desktop.sdk
+        hit = sdk.ControlFromPoint(x, y)
+        if hit is None:
+            raise UiaExecutionError("XUNMENG_TARGET_OCCLUDED")
+        if not any(sdk.ControlsAreSame(hit, self._live[i].control) for i in _lineage(tree, index)):
+            for _ in range(64):
+                hit = hit.GetParentControl()
+                if hit is None or sdk.ControlsAreSame(hit, self._live[0].control):
+                    raise UiaExecutionError("XUNMENG_TARGET_OCCLUDED")
+                if sdk.ControlsAreSame(hit, node.control):
+                    break
+            else:
+                raise UiaExecutionError("XUNMENG_TARGET_OCCLUDED")
+        self.desktop.foreground()
+
+    def _click(self, tree, index, margins=(8, 8)):
+        self._guard_click(tree, index, margins)
+        self._live[index].control.Click(simulateMove=False, waitTime=0)
+        self.desktop.foreground()
+
+    def _wait(self, observe):
+        """Only observe transitions. Require two equivalent post-action observations."""
+        previous = None
+        for _ in range(16):
+            self.desktop.sleep(0.2)
+            tree = self._capture()
+            value = observe(tree)
+            if value is not None and value == previous:
+                return tree
+            previous = value
+        raise UiaExecutionError("XUNMENG_TRANSITION_UNCONFIRMED")
+
+    @staticmethod
+    def _has_box(tree):
+        return any(n["visible"] and tree.has_class(i, "u-mode-center-box") for i, n in enumerate(tree.nodes))
+
+    @staticmethod
+    def _active_frame(tree):
+        frames = [i for i in _named(tree, "Page-Frame", "DocumentControl") if tree.nodes[i]["visible"]]
+        if not frames:
+            raise UiaExecutionError("XUNMENG_ACTIVE_FRAME_UNCONFIRMED")
+        return frames[-1]
+
+    def _editing(self, tree):
+        return bool(_named(tree, "确认修改", "ButtonControl", tree.branch(self._active_frame(tree))))
+
+    def _list_page(self, tree):
+        self._overlays(tree)
+        if _named(tree, "全部", "TextControl", tree.branch(self._active_frame(tree))):
+            _search_empty(tree)
+            return parse_product_list(tree.nodes, selected_tab="全部")
+        return None
+
+    def _leave_edit(self, tree):
+        title = _one(_named(tree, "修改商品", "TextControl"), "XUNMENG_EDIT_UNCONFIRMED")
+        nav = _one((j for j in _lineage(tree, title) if tree.has_class(j, "nav_bar")), "XUNMENG_BACK_UNCONFIRMED")
+        back = _one((i for i in tree.branch(nav) if tree.has_class(i, "back")), "XUNMENG_BACK_UNCONFIRMED")
+        self._click(tree, back)
+        return self._wait(self._list_page)
+
+    def reset_to_home(self):
+        self._activate()
+        tree = self._capture()
+        if self._has_box(tree):
+            box = _price_box(tree)
+            self._overlays(tree, allowed=box)
+            close = _one((i for i in tree.branch(box) if tree.has_class(i, "u-close") and tree.nodes[i]["visible"]),
+                         "XUNMENG_CLOSE_UNCONFIRMED")
+            self._click(tree, close)
+            tree = self._wait(self._closed_price)
+        self._overlays(tree)
+        if self._editing(tree):
+            tree = self._leave_edit(tree)
+        self._listing = self._staged = None
+        self._price_open = False
+        if self._list_page(tree) is None:
+            self._workbench_entry(tree)
+        return True
+
+    def _workbench_entry(self, tree):
+        frame = list(tree.branch(self._active_frame(tree)))
+        if not any(tree.nodes[i]["visible"] and tree.nodes[i]["name"] in {"首页", "工作台"} for i in frame):
+            raise UiaExecutionError("XUNMENG_HOME_UNCONFIRMED")
+        for name in ("商品管理", "商品"):
+            entries = [i for i in _named(tree, name, "TextControl", frame) if tree.nodes[i]["visible"]]
+            if entries:
+                return _one(entries, "XUNMENG_HOME_UNCONFIRMED")
+        raise UiaExecutionError("XUNMENG_HOME_UNCONFIRMED")
+
+    def _scroll(self, tree, upward, notches=3):
+        left, top, right, bottom = tree.nodes[0]["rect"]
+        self.desktop.scroll_read_only((left+right)/2, (top+bottom)/2, upward=upward, notches=notches)
+
+    def _from_top(self, tree):
+        for _ in range(48):
+            page = self._list_page(tree)
+            if page is None:
+                raise UiaExecutionError("XUNMENG_PRODUCT_LIST_UNCONFIRMED")
+            if not page.rows:
+                return tree
+            first = next(i for i in range(len(tree.nodes)) if tree.has_class(i, "product-item"))
+            scroll = next(i for i in _lineage(tree, first) if tree.has_class(i, "wx-scroll-view"))
+            if tree.nodes[first]["rect"][1] >= tree.nodes[scroll]["rect"][1]:
+                return tree
+            self._scroll(tree, True, 10)
+            tree = self._clean()
+        raise UiaExecutionError("XUNMENG_LIST_START_UNCONFIRMED")
+
+    def read_all_from_start(self):
+        self.reset_to_home()
+        tree = self._clean()
+        if self._list_page(tree) is None:
+            self._click(tree, self._workbench_entry(tree))
+            tree = self._wait(self._list_page)
+        tab = _one((i for i in _named(tree, "全部", "TextControl")
+                    if tree.has_class(tree.nodes[i]["parent"], "status-head-li-title")), "XUNMENG_ALL_TAB_UNCONFIRMED")
+        self._click(tree, tab)
+        tree = self._from_top(self._wait(self._list_page))
+        for _ in range(80):
+            page = self._list_page(tree)
+            if page is None:
+                raise UiaExecutionError("XUNMENG_PRODUCT_LIST_UNCONFIRMED")
+            if page.completeness == "COMPLETE":
+                return tree.nodes
+            if page.marker == "加载更多":
+                marker = _one(_named(tree, page.marker, "TextControl"), "XUNMENG_LIST_INCOMPLETE")
+                _, top, _, bottom = self._bounds(tree, marker, (8, 8))
+                if tree.nodes[marker]["visible"] and top <= self._live[marker].center[1] <= bottom:
+                    self._click(tree, marker)
+                    def advanced(t):
+                        current = self._list_page(t)
+                        return current if current != page else None
+                    self._wait(advanced)
+                else:
+                    self._scroll(tree, False, 6)
+            elif page.marker not in {"加载中", "没有商品", ""}:
+                break
+            else:
+                self.desktop.sleep(0.2)
+            tree = self._clean()
+        raise UiaExecutionError("XUNMENG_LIST_INCOMPLETE")
+
+    def write_mapping_enabled(self, capture, sku, digest):
+        runtime = XunmengRuntime(SQLiteRuntimeRepository(self.runtime_db_path), clock=lambda: datetime.now(UTC))
+        return runtime.write_mapping_enabled(capture, sku, digest)
+
+    def _card_button(self, tree, product, label):
+        page = self._list_page(tree)
+        if page is None or page.completeness != "COMPLETE" or product not in page.rows or not product.unique:
+            raise UiaExecutionError("XUNMENG_PRODUCT_CHANGED")
+        root = _one((i for i in range(len(tree.nodes)) if tree.has_class(i, "product-item")
+                     and _card(tree, i).identity == product.identity), "XUNMENG_IDENTITY_NOT_UNIQUE")
+        return _one(_named(tree, label, "ButtonControl", tree.branch(root)), "XUNMENG_CARD_ACTION_UNCONFIRMED")
+
+    def _reveal(self, locate, *, bottom=80):
+        margins = (120, bottom)
+        for _ in range(60):
+            tree = self._clean()
+            index = locate(tree)
+            _, top, _, end = self._bounds(tree, index, margins)
+            y = self._live[index].center[1]
+            if tree.nodes[index]["visible"] and top <= y <= end:
+                self._guard_click(tree, index, margins)
+                return tree, index
+            self._scroll(tree, y < top)
+        raise UiaExecutionError("XUNMENG_TARGET_UNAVAILABLE")
+
+    def open_edit(self, product):
+        self._from_top(self._clean())
+        tree, index = self._reveal(lambda t: self._card_button(t, product, "编辑"))
+        self._click(tree, index, (120, 80))
+
+        def opened(t):
+            self._overlays(t)
+            if self._editing(t):
+                try:
+                    edit = inspect_edit(t.nodes)
+                except UiaExecutionError as exc:
+                    if str(exc) not in {SWITCH_UNKNOWN, "XUNMENG_EDIT_UNCONFIRMED"}:
+                        raise
+                    return None
+                if (edit.name, edit.grade, edit.price, edit.inventory) == (
+                        product.name, product.grade, product.price, product.inventory):
+                    return edit
+            return None
+
+        tree = self._wait(opened)
+        self._edit = inspect_edit(tree.nodes)
+        return tree.nodes
+
+    def _edit_page(self, tree, price=False):
+        self._overlays(tree, allowed=_price_box(tree) if price else None)
+        edit = inspect_edit(tree.nodes)
+        if not self._editing(tree) or edit != self._edit:
+            raise UiaExecutionError("XUNMENG_EDIT_CHANGED")
+        return edit
+
+    def read_edit(self):
+        tree = self._capture()
+        self._edit_page(tree, self._price_open)
+        return tree.nodes
+
+    def open_supply_price_row(self, nodes, index):
+        if index != _form_row(Tree(nodes), "供货价") or inspect_edit(nodes) != self._edit:
+            raise UiaExecutionError("XUNMENG_PRICE_ROW_UNCONFIRMED")
+
+        def price_row(t):
+            self._edit_page(t)
+            row = _form_row(t, "供货价")
+            _one((i for i in t.children[row] if t.has_class(i, "uicon-arrow-right")), "XUNMENG_PRICE_ROW_UNCONFIRMED")
+            return row
+
+        tree, row = self._reveal(price_row)
+        self._click(tree, row, (120, 80))
+
+        def opened(t):
+            if self._has_box(t):
+                self._edit_page(t, True)
+                return t.nodes[_price_box(t)]["rect"]
+            self._overlays(t)
+            return None
+
+        self._wait(opened)
+        self._price_open = True
+        self._price = None
+
+    def read_price_dialog(self):
+        tree = self._capture()
+        self._edit_page(tree, True)
+        return extract_price_dialog_subtree(tree.nodes)
+
+    def set_edit_value(self, nodes, index, text):
+        tree = self._capture()
+        self._edit_page(tree, self._price_open)
+        if self._price_open:
+            expected = _price_input(nodes)
+            field = _input_index(tree, tree.branch(_price_box(tree)), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
+            self._guard_click(tree, field)
+        else:
+            old = Tree.supplier_window(nodes)
+            code = "XUNMENG_INVENTORY_INPUT_UNCONFIRMED"
+            expected = _input_index(old, old.branch(_form_row(old, "可售数量")), code)
+            field = _input_index(tree, tree.branch(_form_row(tree, "可售数量")), code)
+        control = self._live[field].control
+        if (expected != index or nodes[index]["runtime_id"] != tree.nodes[field]["runtime_id"]
+                or nodes[index]["value"] != tree.nodes[field]["value"]
+                or self._edit.auto_state != "OFF" or not control.IsEnabled or control.IsPassword):
+            raise UiaExecutionError("XUNMENG_INPUT_CHANGED")
+        pattern = control.GetValuePattern()
+        if not pattern or pattern.IsReadOnly:
+            raise UiaExecutionError("XUNMENG_INPUT_READ_ONLY")
+        self.desktop.foreground()
+        pattern.SetValue(text)
+        if self._price_open:
+            self._price = Decimal(text)
+        else:
+            self._edit = replace(self._edit, inventory=int(text))
+
+    def prepare_listing_confirmation(self, product, action):
+        if action not in {"上架", "下架"}:
+            raise UiaExecutionError("XUNMENG_CARD_ACTION_UNCONFIRMED")
+        tree = self._clean()
+        self._edit_page(tree)
+        self._leave_edit(tree)
+        self.read_all_from_start()
+        self._reveal(lambda t: self._card_button(t, product, action))
+        self._listing = product, action
+
+    def _confirmation(self, label):
+        if label in {"上架", "下架"} and self._listing and self._listing[1] == label:
+            return self._reveal(lambda t: self._card_button(t, self._listing[0], label))
+        if label == "确认" and self._price_open:
+            tree = self._capture()
+            self._edit_page(tree, True)
+            box = _price_box(tree)
+            field = _input_index(tree, tree.branch(box), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
+            if Decimal(tree.nodes[field]["value"]) != self._price:
+                raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH")
+            return tree, _one(_named(tree, label, "ButtonControl", tree.branch(box)), "XUNMENG_CONFIRM_UNCONFIRMED")
+        if label == "确认修改" and not self._price_open:
+            def save(t):
+                self._edit_page(t)
+                return _one(_named(t, label, "ButtonControl"), "XUNMENG_CONFIRM_UNCONFIRMED")
+            return self._reveal(save, bottom=60)
+        raise UiaExecutionError("XUNMENG_CONFIRM_UNCONFIRMED")
+
+    def check_confirmation(self, confirmation):
+        tree, index = self._confirmation(confirmation)
+        self._guard_click(tree, index)
+        self._staged = confirmation
+
+    def _closed_price(self, tree):
+        if self._has_box(tree):
+            self._overlays(tree, allowed=_price_box(tree))
+            return None
+        self._overlays(tree)
+        return True
+
+    def _listing_transition(self, tree, product, action):
+        titles = [i for i in _named(tree, "提示", "TextControl") if tree.nodes[i]["visible"]]
+        if titles:
+            title = _one(titles, "XUNMENG_MODAL_UNCONFIRMED")
+            for root in _lineage(tree, title):
+                if (any(tree.has_class(root, k) for k in ("u-modal", "weui-dialog", "u-mode-center-box"))
+                        or tree.nodes[root]["control_type"] == "DialogControl"):
+                    break
+            else:
+                raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+            self._overlays(tree, allowed=root)
+            indices = [i for i in tree.branch(root) if tree.nodes[i]["visible"]]
+            buttons = [i for i in indices if tree.nodes[i]["control_type"] == "ButtonControl"
+                       and tree.nodes[i]["name"].strip() in {"确认", "确定"}]
+            button = _one(buttons or [i for i in indices if tree.nodes[i]["control_type"] == "TextControl"
+                                      and tree.nodes[i]["name"].strip() in {"确认", "确定"}], "XUNMENG_MODAL_UNCONFIRMED")
+            prompt = _one((s for s in tree.texts(indices) if s not in {"提示", "取消", "确认", "确定"}),
+                          "XUNMENG_MODAL_UNCONFIRMED")
+            subject = rf"(?:该商品|此商品|{re.escape(product.name)}(?:{re.escape(product.grade)}级)?(?:商品)?)"
+            if not re.fullmatch(rf"(?:您)?(?:确定|确认|是否)(?:要)?{action}{subject}?(?:吗)?[？?]?", prompt):
+                raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+            return "prompt", button, prompt
+        page = self._list_page(tree)
+        if page:
+            rows = [r for r in page.rows if r.identity == product.identity]
+            if len(rows) == 1 and rows[0].unique and rows[0].status == ("online" if action == "上架" else "offline"):
+                return "done", rows[0]
+        return None
+
+    def submit_once(self, confirmation):
+        if self._staged != confirmation:
+            raise UiaExecutionError("XUNMENG_CONFIRM_UNCONFIRMED")
+        self._staged = None
+        tree, index = self._confirmation(confirmation)
+        self._click(tree, index)
+        if confirmation == "确认":
+            self._wait(self._closed_price)
+            self._price_open = False
+        elif confirmation == "确认修改":
+            self._wait(self._list_page)
+        else:
+            product, action = self._listing
+            self._listing = None
+            observe = partial(self._listing_transition, product=product, action=action)
+            tree = self._wait(observe)
+            result = observe(tree)
+            if result[0] == "prompt":
+                self._click(tree, result[1])
+
+                def confirmed(t):
+                    current = observe(t)
+                    if current and current[0] == "prompt":
+                        if current[2] != result[2]:
+                            raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+                        return None
+                    return current
+
+                self._wait(confirmed)
 
 
 def _stage_price(port, nodes, price):

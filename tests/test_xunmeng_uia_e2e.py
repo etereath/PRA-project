@@ -12,9 +12,11 @@ from uuid import uuid4
 import pytest
 
 from app.adapters.xunmeng_order import parse_today_sales, session_order_batch
-from app.adapters.xunmeng_products import PLATFORM, parse_product_list
+from app.adapters.windows_uia_readonly import Node
+from app.adapters.xunmeng_products import PLATFORM, Tree, parse_product_list
 from app.adapters.xunmeng_uia_write import (
-    ACTIONS, inspect_edit, inspect_xunmeng_auto_relist_switch, register_xunmeng_uia_handlers,
+    ACTIONS, LiveXunmengWritePort, _price_input, extract_price_dialog_subtree,
+    inspect_edit, inspect_xunmeng_auto_relist_switch, register_xunmeng_uia_handlers,
 )
 from app.automation_models import AutomationJob, AutomationRunOutcome
 from app.enums import AutomationRunStatus
@@ -29,7 +31,7 @@ from app.services.shadowbot_listing_action_contract import (
     build_listing_action_request,
 )
 from app.services.shadowbot_queue import read_checked_queue_json
-from app.services.uia_write_worker import UiaActionRegistry, UiaWriteWorker
+from app.services.uia_write_worker import UiaActionRegistry, UiaExecutionError, UiaWriteWorker
 from app.services.xunmeng_runtime import XunmengRuntime, import_product_mappings
 from tests.test_runtime_master_data import _activate_candidate, _import_candidate, _sources
 
@@ -51,6 +53,209 @@ def complete_list():
 
 def parse_all(tree):
     return parse_product_list(tree, selected_tab="全部")
+
+
+class FixtureDesktop:
+    """Drive the native port from a capture; record every click and SetValue."""
+
+    activated = True
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.hit = next(i for i, n in enumerate(raw) if n["name"] == "AppIndex")
+        self.sdk = SimpleNamespace(ControlFromPoint=lambda x, y: self.handles[self.hit],
+                                   ControlsAreSame=lambda a, b: a is b)
+        self.writes = []
+        self.handles = []
+        for i, n in enumerate(raw):
+            left, top, right, bottom = n["rect"]
+            n.setdefault("visible", left < right and top < bottom)
+            handle = SimpleNamespace(
+                ClassName=n["class_name"], IsOffscreen=not n["visible"], IsPassword=False, IsEnabled=n["is_enabled"],
+                BoundingRectangle=SimpleNamespace(left=left, top=top, right=right, bottom=bottom),
+                Element=SimpleNamespace(GetRuntimeId=lambda i=i: (i,)),
+                GetParentControl=lambda n=n: self.handles[n["parent"]] if n["parent"] is not None else None,
+                GetValuePattern=lambda n=n, i=i: SimpleNamespace(Value=n["value"], IsReadOnly=False,
+                                                                 SetValue=lambda v: self.set_value(i, v)),
+                Click=lambda i=i, **kw: self.writes.append(("click", i)))
+            self.handles.append(handle)
+        self.handles.append(SimpleNamespace(GetParentControl=lambda: None))  # External window.
+
+    def set_value(self, i, text):
+        self.raw[i]["value"] = text
+        self.writes.append(("set", i, text))
+
+    def nodes(self):
+        return [Node(self.handles[i], n["depth"], n["name"], n["control_type"], n["rect"], n["visible"])
+                for i, n in enumerate(self.raw)]
+
+    def foreground(self):
+        pass
+
+    def sleep(self, seconds):
+        pass
+
+
+def fixture_port(raw):
+    port = object.__new__(LiveXunmengWritePort)
+    port.desktop = FixtureDesktop(raw)
+    port._price_open = False
+    port._listing = port._staged = None
+    return port
+
+
+def test_real_price_dialog_reindexes_and_writes_only_leaf_then_confirms_once():
+    raw = nodes("supply_price_modal")
+    port = fixture_port(raw)
+    port._edit = inspect_edit(raw)
+    port._price_open = True
+    modal = port.read_price_dialog()
+    assert len(raw) == 592 and modal[0]["parent"] is None and modal[0]["depth"] == 0
+    assert tuple(Tree(modal).branch(0)) == tuple(range(len(modal)))
+    leaf = _price_input(modal)
+    assert modal[leaf]["value"] == "5" and modal[modal[leaf]["parent"]]["control_type"] == "EditControl"
+    assert any(n["name"].startswith("排首位") for n in modal)
+    assert extract_price_dialog_subtree(raw)[leaf]["rect"] == raw[550]["rect"]
+    with pytest.raises(UiaExecutionError, match="XUNMENG_INPUT_CHANGED"):
+        port.set_edit_value(modal, leaf-1, "4.30")
+    port.set_edit_value(modal, leaf, "4.30")
+    port.check_confirmation("确认")
+    # Simulate a stuck popup after the click. Waiting must never click a second time.
+    with pytest.raises(UiaExecutionError, match="XUNMENG_TRANSITION_UNCONFIRMED"):
+        port.submit_once("确认")
+    with pytest.raises(UiaExecutionError, match="XUNMENG_CONFIRM_UNCONFIRMED"):
+        port.submit_once("确认")
+    assert port.desktop.writes == [("set", 550, "4.30"), ("click", 561)]
+
+
+def test_real_modal_guard_rejects_sibling_bid_and_foreign_window():
+    raw = nodes("supply_price_modal")
+    port = fixture_port(raw)
+    tree = port._capture()
+    for port.desktop.hit in (561, 538, 404, 8, 7, 0):
+        port._guard_click(tree, 561)
+    port.desktop.hit = 550  # Nested EditControl is a descendant of its wrapper.
+    port._guard_click(tree, 549)
+    for port.desktop.hit in (557, 559, -1):
+        with pytest.raises(UiaExecutionError, match="XUNMENG_TARGET_OCCLUDED"):
+            port._guard_click(tree, 561)
+    assert port.desktop.writes == []
+
+
+def test_bid_suggestion_cannot_supply_a_replacement_price_input():
+    raw = nodes("supply_price_modal")
+    raw[549]["control_type"] = raw[550]["control_type"] = "GroupControl"
+    raw[558]["control_type"] = "EditControl"
+    with pytest.raises(UiaExecutionError, match="XUNMENG_PRICE_DIALOG_UNCONFIRMED"):
+        extract_price_dialog_subtree(raw)
+
+
+def test_off_fold_quantity_uses_value_pattern_and_reveals_save_before_click():
+    raw = nodes("supply_price_modal")
+    for i in Tree(raw).branch(535):
+        raw[i]["visible"] = False
+    port = fixture_port(raw)
+    port._edit = inspect_edit(raw)
+    edit = port.read_edit()
+    assert not edit[492]["visible"] and not edit[531]["visible"]
+    port.set_edit_value(edit, 492, "15")
+    raw[491]["value"] = raw[492]["value"]  # Wrapper exposes the updated leaf value.
+    desktop = port.desktop
+    scrolls = []
+
+    def scroll(x, y, *, upward, notches):
+        scrolls.append(upward)
+        for i in Tree(raw).branch(404):
+            if i == 404:
+                continue
+            a, b, c, d = raw[i]["rect"]
+            raw[i]["rect"] = [a, b-800, c, d-800]
+            raw[i]["visible"] = raw[i]["visible"] or i == 531
+            handle = desktop.handles[i]
+            handle.BoundingRectangle = SimpleNamespace(left=a, top=b-800, right=c, bottom=d-800)
+            handle.IsOffscreen = not raw[i]["visible"]
+
+    def save(**kw):
+        desktop.writes.append(("click", 531))
+        port.desktop = FixtureDesktop(complete_list())
+
+    desktop.scroll_read_only = scroll
+    desktop.handles[531].Click = save
+    port.check_confirmation("确认修改")
+    port.submit_once("确认修改")
+    assert scrolls == [False]
+    assert desktop.writes == [("set", 492, "15"), ("click", 531)]
+
+
+def test_filtered_product_list_rejected_before_navigation():
+    raw = nodes("product_list")
+    modal = nodes("supply_price_modal")
+    for i in (20, 21):
+        raw[i]["value"] = modal[i]["value"]
+    port = fixture_port(raw)
+    with pytest.raises(UiaExecutionError, match="XUNMENG_FILTERED_LIST"):
+        port.read_all_from_start()
+    assert port.desktop.writes == []
+
+
+def test_live_listing_relocates_card_and_confirms_only_its_prompt():
+    raw = complete_list()
+    product = parse_all(raw).rows[0]
+    port = fixture_port(nodes("product_edit"))
+    port._edit = inspect_edit(port.desktop.raw)
+    clicks = []
+
+    def page(data):
+        port.desktop = FixtureDesktop(data)
+        for i, handle in enumerate(port.desktop.handles[:-1]):
+            handle.Click = lambda i=i, **kw: click(i)
+
+    def click(index):
+        target = port.desktop.raw[index]
+        label = target["name"].strip() or target["class_name"]
+        clicks.append(label)
+        if label == "back":
+            page(raw)
+        elif label == "上架":
+            prompt = list(raw)
+            root = len(prompt)
+            for kind, name, parent in (("GroupControl", "", 16), ("TextControl", "提示", root),
+                                       ("TextControl", "确定要上架艾蒿B级商品吗？", root),
+                                       ("ButtonControl", "确定", root)):
+                prompt.append(dict(parent=parent, depth=prompt[parent]["depth"]+1, name=name, control_type=kind,
+                                   rect=[800, 400, 1200, 600], class_name="u-modal" if not name else "",
+                                   value=None, visible=True, is_enabled=True))
+            page(prompt)
+        elif label == "确定":
+            raw[63]["name"] = "出售中"
+            page(raw)
+
+    page(port.desktop.raw)
+    port.prepare_listing_confirmation(product, "上架")
+    port.check_confirmation("上架")
+    port.submit_once("上架")
+    assert clicks == ["back", "全部", "上架", "确定"]
+
+
+def test_live_listing_prompt_rejects_wrong_product_and_unmodeled_prompt():
+    raw = complete_list()
+    product = parse_all(raw).rows[0]
+    port = fixture_port(raw)
+    root = len(raw)
+    for name, kind, parent in (("", "GroupControl", 16), ("提示", "TextControl", root),
+                               ("确定要上架另一个商品吗？", "TextControl", root), ("确定", "ButtonControl", root)):
+        raw.append(dict(parent=parent, name=name, control_type=kind, visible=True, class_name="u-modal" if not name else ""))
+    for prompt in ("确定要上架另一个商品吗？", "确定要下架艾蒿B级商品吗？", "是否批量上架？"):
+        raw[-2]["name"] = prompt
+        with pytest.raises(UiaExecutionError, match="XUNMENG_MODAL_UNCONFIRMED"):
+            port._listing_transition(Tree(raw), product, "上架")
+    assert port.desktop.writes == []
+
+
+def test_live_port_requires_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.adapters.xunmeng_uia_write.os", SimpleNamespace(name="posix"))
+    with pytest.raises(UiaExecutionError, match="XUNMENG_WINDOWS_REQUIRED"):
+        LiveXunmengWritePort(tmp_path / "isolated.sqlite3")
 
 
 def test_product_and_sales_trees():

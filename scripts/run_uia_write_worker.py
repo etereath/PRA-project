@@ -57,6 +57,18 @@ def _default_jincheng_port_factory(*, runtime_db, seconds=120.0):
     return factory
 
 
+def _default_xunmeng_port_factory(*, runtime_db):
+    if not runtime_db:
+        raise ValueError("XUNMENG_RUNTIME_DB_REQUIRED")
+
+    def factory():
+        from app.adapters.xunmeng_uia_write import LiveXunmengWritePort
+
+        return LiveXunmengWritePort(runtime_db)
+
+    return factory
+
+
 def build_registry(
     enabled_specs=(),
     *,
@@ -90,7 +102,7 @@ def build_registry(
 
         factory = overrides.get("寻梦")
         if factory is None:
-            raise ValueError("XUNMENG_LIVE_PORT_NOT_ENABLED")
+            factory = _default_xunmeng_port_factory(runtime_db=runtime_db)
         register_xunmeng_uia_handlers(registry, factory, enabled_actions=grouped["寻梦"])
     return registry
 

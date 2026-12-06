@@ -182,6 +182,21 @@ def _card_button(nodes, expected, label, *, loading=False):
     return _one(result, "CARD_ACTION_UNCONFIRMED")
 
 
+def _ancestor_ids(control, root):
+    """Return only the lineage of a control proven to belong to this window."""
+    root_id = tuple(root.Element.GetRuntimeId())
+    ids = set()
+    for _ in range(64):
+        if control is None:
+            break
+        key = tuple(control.Element.GetRuntimeId())
+        ids.add(key)
+        if key == root_id:
+            return ids
+        control = control.GetParentControl()
+    return set()
+
+
 class JinchengWindowsWritePort:
     """Use an initialized JinchengDesktop inside the owner worker's desktop lease."""
 
@@ -211,7 +226,8 @@ class JinchengWindowsWritePort:
         }
         if overlays:
             hit = self.desktop.sdk.ControlFromPoint(*map(int, frame.center))
-            for _ in range(60):
+            frame_hosts = _ancestor_ids(frame.control, live[0].control)
+            for depth in range(64):
                 if hit is None:
                     raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
                 runtime_id = tuple(hit.Element.GetRuntimeId())
@@ -232,8 +248,12 @@ class JinchengWindowsWritePort:
                         raise UiaExecutionError("JINCHENG_MODAL_UNCONFIRMED")
                     self._click(_one((n for n in modal if n.name == "确定"), "JINCHENG_MODAL_UNCONFIRMED"))
                     return self._document()
-                if runtime_id == tuple(frame.control.Element.GetRuntimeId()):
+                if runtime_id == tuple(frame.control.Element.GetRuntimeId()) or (
+                    depth == 0 and runtime_id in frame_hosts
+                ):
                     break
+                if runtime_id in frame_hosts:
+                    raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
                 hit = hit.GetParentControl()
             else:
                 raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
@@ -265,12 +285,11 @@ class JinchengWindowsWritePort:
         self.desktop.foreground()
         x, y = (int(v) for v in node.center)
         hit = self.desktop.sdk.ControlFromPoint(x, y)
-        if (
-            not node.visible
-            or not node.control.IsEnabled
-            or hit is None
-            or (tuple(hit.Element.GetRuntimeId()) != tuple(node.control.Element.GetRuntimeId()))
-        ):
+        if not node.visible or not node.control.IsEnabled or hit is None:
+            raise UiaExecutionError("JINCHENG_CONTROL_OCCLUDED")
+        hosts = _ancestor_ids(node.control, self.desktop.window)
+        if not hosts or (tuple(hit.Element.GetRuntimeId()) not in hosts and
+                         tuple(node.control.Element.GetRuntimeId()) not in _ancestor_ids(hit, self.desktop.window)):
             raise UiaExecutionError("JINCHENG_CONTROL_OCCLUDED")
         self.desktop.foreground()
 
