@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.adapters.uia_sales import ReadFailure  # noqa: E402
-from app.uia_process import Mutex, bounded_child  # noqa: E402
+from app.uia_process import DESKTOP_MUTEX, Mutex, _kernel, bounded_child  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32", reason="Windows kernel lifecycle boundary"
@@ -34,7 +35,6 @@ def wait_file(path, seconds=5):
 
 def process_stopped(pid):
     import ctypes
-    from app.uia_process import _kernel
 
     api = _kernel()
     handle = api.OpenProcess(0x00100000, False, pid)
@@ -46,12 +46,90 @@ def process_stopped(pid):
         api.CloseHandle(handle)
 
 
-def test_real_mutex_prevents_other_process_entry(tmp_path):
-    name = "Local\\PRA.MP-RO1.Test." + tmp_path.name
-    with Mutex(name):
-        result = bounded_child(command("mutex", name), seconds=5)
-    assert result == {"error": "RECORDER_BUSY"}
-    assert bounded_child(command("mutex", name), seconds=5) == {"entered": True}
+@contextmanager
+def mutex_holder(name, tmp_path):
+    ready = tmp_path / "owner.ready"
+    with subprocess.Popen(
+        command("hold", name, ready), stdin=subprocess.PIPE,
+        text=True, encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as owner:
+        try:
+            owner.stdin.write("GO\n")
+            owner.stdin.flush()
+            wait_file(ready)
+            yield owner
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+            owner.wait(timeout=3)
+
+
+def test_real_desktop_mutex_contention_and_bounded_wait(tmp_path):
+    with mutex_holder(DESKTOP_MUTEX, tmp_path) as owner:
+        for timeout in (0.0, 0.1):
+            with pytest.raises(ReadFailure, match="^RECORDER_BUSY$") as error:
+                with Mutex(DESKTOP_MUTEX, timeout_seconds=timeout):
+                    pytest.fail("entered another process's mutex")
+            assert error.value.stop_round
+
+        pulses = []
+
+        def release_after_one_poll():
+            pulses.append(True)
+            if len(pulses) == 2:
+                owner.stdin.close()  # EOF lets the owner release normally.
+
+        with Mutex(DESKTOP_MUTEX, timeout_seconds=3, poll_seconds=0.02,
+                   heartbeat=release_after_one_poll) as lock:
+            assert not lock.abandoned and len(pulses) >= 2
+        assert owner.wait(timeout=3) == 0
+
+
+def test_lost_heartbeat_aborts_mutex_wait(tmp_path):
+    name = "Local\\PRA.Test.Claim." + tmp_path.name
+    pulses = iter([True, False])
+    with mutex_holder(name, tmp_path):
+        lock = Mutex(name, timeout_seconds=5, poll_seconds=0.02,
+                     heartbeat=lambda: next(pulses), claim_lost_error_code="CLAIM_LOST")
+        with pytest.raises(ReadFailure, match="^CLAIM_LOST$") as error:
+            with lock:
+                pytest.fail("entered after losing claim")
+        assert error.value.stop_round and lock.handle is None and not lock.owned
+
+
+@pytest.mark.parametrize("reset_fails", [False, True])
+def test_abandoned_mutex_resets_once_after_owner_killed(tmp_path, reset_fails):
+    name = "Local\\PRA.Test.Abandoned." + tmp_path.name
+    api = _kernel()
+    # Keep the named object alive across the owner's death and reacquisition.
+    keeper = api.CreateMutexW(None, False, name)
+    assert keeper
+    resets = []
+
+    def reset():
+        resets.append(True)
+        if reset_fails:
+            raise ValueError("reset failed")
+
+    try:
+        with mutex_holder(name, tmp_path) as owner:
+            owner.kill()
+            owner.wait(timeout=3)
+        lock = Mutex(name, on_abandoned=reset)
+        if reset_fails:
+            with pytest.raises(ValueError, match="reset failed"), lock:
+                pytest.fail("reset failure must abort entry")
+        else:
+            with lock:
+                assert lock.abandoned
+        assert lock.abandoned and not lock.owned and lock.handle is None
+        assert bounded_child(command("mutex", name), seconds=5) == {"entered": True}
+        with Mutex(name, on_abandoned=reset) as next_lock:
+            assert not next_lock.abandoned
+        assert resets == [True]
+    finally:
+        api.CloseHandle(keeper)
 
 
 def test_timeout_confirms_child_exit_before_next_child(tmp_path):
@@ -111,7 +189,11 @@ if __name__ == "__main__":
     else:
         if sys.stdin.readline() != "GO\n":
             raise SystemExit(2)
-        if mode == "hang":
+        if mode == "hold":
+            with Mutex(sys.argv[2]):
+                Path(sys.argv[3]).touch()
+                sys.stdin.readline()
+        elif mode == "hang":
             Path(sys.argv[2]).write_text(str(os.getpid()), encoding="utf-8")
             time.sleep(30)
         elif mode == "mutex":

@@ -19,7 +19,7 @@ import sys
 import time
 import traceback
 from dataclasses import dataclass
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -48,10 +48,13 @@ from app.adapters.mayi_huatuan_uia import (
     NATIVE_LISTING_EMPTY_MARKERS,
 )
 from app.services.current_sales_observation import CurrentTradeDaySalesCapture
+from app.adapters.uia_sales import ReadFailure
+from app.uia_process import DESKTOP_MUTEX, ChildJob, Mutex
 
 SAFE_FAILURE_CODES = frozenset(
     {
         "WINDOWS_UIA_DESKTOP_UNAVAILABLE",
+        "WINDOWS_UIA_DESKTOP_LOCK_TIMEOUT",
         "WINDOWS_UIA_STOP_DEADLINE",
         "WINDOWS_UIA_LOGIN_REQUIRED",
         "WINDOWS_UIA_LIST_SCOPE_INVALID",
@@ -1271,6 +1274,17 @@ def _read_worker(connection, request, max_seconds, uri_file, credential_config=N
         connection.close()
 
 
+def _gated_worker(target, connection, *args):
+    # EOF before GO means the parent died or could not bind the job.
+    with connection:
+        try:
+            gate = connection.recv_bytes(3)
+        except EOFError:
+            return
+        if gate == b"GO\n":
+            target(connection, *args)
+
+
 class WindowsMayiHuatuanOrderReader:
     """Process-bounded Reader for the existing trusted host injection point."""
 
@@ -1288,12 +1302,23 @@ class WindowsMayiHuatuanOrderReader:
         monotonic=time.monotonic,
         absolute_deadline=None,
         clock=uia_utc_now,
+        desktop_lock_timeout_seconds: float = 30.0,
+        desktop_lock_factory=None,
+        on_abandoned_reset=None,
     ):
         if not 1 <= max_seconds <= 300:
             raise ValueError("WINDOWS_UIA_READ_TIME_LIMIT_INVALID")
         self.max_seconds = max_seconds
         self.uri_file = None if uri_file is None else str(uri_file)
         self.context = context or multiprocessing.get_context("spawn")
+        self._use_child_job = sys.platform == "win32" and isinstance(
+            self.context, multiprocessing.context.BaseContext
+        )
+        self._desktop_lock_factory = desktop_lock_factory
+        if desktop_lock_factory is None and self._use_child_job:
+            self._desktop_lock_factory = Mutex
+        self._desktop_lock_timeout = desktop_lock_timeout_seconds
+        self._on_abandoned_reset = on_abandoned_reset
         self.worker_target = worker_target
         self.current_sales_worker_target = current_sales_worker_target
         self.light_worker_target = light_worker_target
@@ -1322,8 +1347,12 @@ class WindowsMayiHuatuanOrderReader:
         self._wait_callback = callback
 
     def _heartbeat(self):
-        if self._wait_callback is not None and self._wait_callback() is False:
+        if not self._heartbeat_allows_continue():
             raise UiaReadError("WINDOWS_UIA_CLAIM_LOST")
+
+    def _heartbeat_allows_continue(self):
+        self._check_deadline()
+        return self._wait_callback is None or self._wait_callback() is not False
 
     def read_orders_read_only(self, request):
         return self._read(request, current_sales=False)
@@ -1353,21 +1382,43 @@ class WindowsMayiHuatuanOrderReader:
             raise UiaReadError("WINDOWS_UIA_LOGIN_ATTEMPT_FAILED")
         if not self._lock.acquire(blocking=False):
             raise UiaReadError("WINDOWS_UIA_ALREADY_READING")
+        try:
+            self._heartbeat()
+            lock = nullcontext()
+            if self._desktop_lock_factory is not None:
+                lock = self._desktop_lock_factory(
+                    DESKTOP_MUTEX, timeout_seconds=self._desktop_lock_timeout,
+                    heartbeat=self._heartbeat_allows_continue, on_abandoned=self._on_abandoned_reset,
+                )
+            with lock, (ChildJob() if self._use_child_job else nullcontext()) as job:
+                return self._read_in_child(request, current_sales, scan_mode, job)
+        except ReadFailure as exc:
+            code = {
+                "RECORDER_BUSY": "WINDOWS_UIA_DESKTOP_LOCK_TIMEOUT",
+                "DESKTOP_LOCK_CLAIM_LOST": "WINDOWS_UIA_CLAIM_LOST",
+                "PROCESS_BOUNDARY_UNAVAILABLE": "WINDOWS_UIA_PROCESS_BOUNDARY_UNAVAILABLE",
+            }.get(exc.code, "WINDOWS_UIA_DESKTOP_UNAVAILABLE")
+            raise UiaReadError(code) from None
+        finally:
+            self._lock.release()
+
+    def _read_in_child(self, request, current_sales, scan_mode, job):
         process = parent = child = None
         try:
-            self._check_deadline()
-            self._heartbeat()
-            parent, child = self.context.Pipe(duplex=False)
+            parent, child = self.context.Pipe(duplex=job is not None)
+            target = (
+                self.light_worker_target if scan_mode == "light" else
+                self.listing_worker_target if scan_mode == "full" else
+                self.current_sales_worker_target if current_sales else self.worker_target
+            )
+            args = (child, request, self.max_seconds, self.uri_file)
+            if self.absolute_deadline is not None:
+                args += (self.credential_config, self.absolute_deadline)
+            elif self.credential_config:
+                args += (self.credential_config,)
             process = self.context.Process(
-                target=(
-                    self.light_worker_target if scan_mode == "light" else
-                    self.listing_worker_target if scan_mode == "full" else self.current_sales_worker_target
-                    if current_sales
-                    else self.worker_target
-                ),
-                args=((child, request, self.max_seconds, self.uri_file) +
-                      ((self.credential_config, self.absolute_deadline) if self.absolute_deadline is not None else
-                       (self.credential_config,) if self.credential_config else ())),
+                target=_gated_worker if job is not None else target,
+                args=(target, *args) if job is not None else args,
                 daemon=True,
             )
             deadline = (
@@ -1375,8 +1426,14 @@ class WindowsMayiHuatuanOrderReader:
             )  # includes spawn/COM setup
             process.start()
             child.close()
+            if job is not None:
+                job.attach(process.pid)
+                self._heartbeat()
+                try:
+                    parent.send_bytes(b"GO\n")
+                except OSError:
+                    raise UiaReadError("WINDOWS_UIA_WORKER_EXITED") from None
             while self.monotonic() < deadline:
-                self._check_deadline()
                 self._heartbeat()
                 if parent.poll(0.2):
                     self._heartbeat()
@@ -1441,15 +1498,19 @@ class WindowsMayiHuatuanOrderReader:
                     raise UiaReadError("WINDOWS_UIA_WORKER_EXITED")
             raise UiaReadError("WINDOWS_UIA_TIMEOUT")
         finally:
+            if job is not None:
+                job.close()
             if process is not None and process.pid is not None:
                 if process.is_alive():
                     process.terminate()
                 process.join(timeout=1)
+                if process.is_alive():
+                    process.kill()
+                    process.join()
             if parent is not None:
                 parent.close()
             if child is not None:
                 child.close()
-            self._lock.release()
 
 
 def _safe_failure(code):

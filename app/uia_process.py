@@ -1,28 +1,23 @@
-"""Local Windows process bounds for the independent recorder only.
-
-Two OS mutexes protect the round and the actual navigation process. The child
-waits for a parent gate until assigned to a kill-on-close Job. A parent crash
-therefore cannot leave a navigating child; a newly started round must also
-acquire the still-living child's navigation mutex before touching the desktop.
-No existing PRA/ShadowBot locks are changed or claimed to participate.
-"""
+"""Parent-owned Windows desktop mutex and kill-on-close UIA worker job."""
 
 from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from contextlib import AbstractContextManager
 from ctypes import wintypes as w
 
 from app.adapters.uia_sales import WINDOWS, ReadFailure
 
-ROUND_MUTEX = r"Local\PRA.MP-RO1.Round.v1"
-NAV_MUTEX = r"Local\PRA.MP-RO1.Navigation.v1"
+DESKTOP_MUTEX = r"Local\PRA.Desktop.UIA.v1"
+ROUND_MUTEX = DESKTOP_MUTEX
 
 
 def _kernel():
@@ -49,26 +44,66 @@ def _kernel():
 
 
 class Mutex(AbstractContextManager):
-    def __init__(self, name):
-        self.api = _kernel()
-        self.handle = self.api.CreateMutexW(None, False, name)
-        if not self.handle:
-            raise ReadFailure("MUTEX_UNAVAILABLE", stop_round=True)
+    def __init__(
+        self, name, *, timeout_seconds: float = 0.0, poll_seconds: float = 0.1,
+        heartbeat: Callable[[], bool | None] | None = None,
+        on_abandoned: Callable[[], None] | None = None,
+        busy_error_code: str = "RECORDER_BUSY",
+        claim_lost_error_code: str = "DESKTOP_LOCK_CLAIM_LOST",
+    ):
+        if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+            raise ValueError("timeout_seconds must be finite and nonnegative")
+        if not math.isfinite(poll_seconds) or poll_seconds <= 0:
+            raise ValueError("poll_seconds must be finite and positive")
+        self.name = name
+        self.timeout_seconds = timeout_seconds
+        self.poll_seconds = poll_seconds
+        self.heartbeat = heartbeat
+        self.on_abandoned = on_abandoned
+        self.busy_error_code = busy_error_code
+        self.claim_lost_error_code = claim_lost_error_code
+        self.abandoned: bool = False
+        self.handle = None
         self.owned = False
 
     def __enter__(self):
-        result = self.api.WaitForSingleObject(self.handle, 0)
-        if result not in {0, 0x80}:  # WAIT_OBJECT_0 / WAIT_ABANDONED
-            self.api.CloseHandle(self.handle)
-            self.handle = None
-            raise ReadFailure("RECORDER_BUSY", stop_round=True)
-        self.owned = True
-        return self
+        self.api = _kernel()
+        self.handle = self.api.CreateMutexW(None, False, self.name)
+        if not self.handle:
+            raise ReadFailure("MUTEX_UNAVAILABLE", stop_round=True)
+        try:
+            deadline = time.monotonic() + self.timeout_seconds
+            while True:
+                wait_ms = 0
+                if self.timeout_seconds:
+                    if self.heartbeat is not None and self.heartbeat() is False:
+                        raise ReadFailure(self.claim_lost_error_code, stop_round=True)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    # 0xffffffff is Win32 INFINITE, never a valid slice.
+                    wait_ms = math.ceil(min(self.poll_seconds, remaining, 0xfffffffe / 1000) * 1000)
+                result = self.api.WaitForSingleObject(self.handle, wait_ms)
+                if result in (0, 0x80):  # WAIT_OBJECT_0 / WAIT_ABANDONED
+                    self.owned = True
+                    self.abandoned = result == 0x80
+                    if self.abandoned and self.on_abandoned is not None:
+                        self.on_abandoned()
+                    return self
+                if result != 0x102:  # WAIT_TIMEOUT
+                    raise ReadFailure("MUTEX_UNAVAILABLE", stop_round=True)
+                if time.monotonic() >= deadline:
+                    break
+            raise ReadFailure(self.busy_error_code, stop_round=True)
+        except BaseException:
+            self.__exit__()
+            raise
 
     def __exit__(self, *exc):
         if self.handle:
             if self.owned:
                 self.api.ReleaseMutex(self.handle)
+                self.owned = False
             self.api.CloseHandle(self.handle)
             self.handle = None
 
@@ -121,7 +156,7 @@ class ChildJob(AbstractContextManager):
         if not self.handle or not self.api.SetInformationJobObject(
             self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)
         ):
-            self.__exit__()
+            self.close()
             raise ReadFailure("PROCESS_BOUNDARY_UNAVAILABLE", stop_round=True)
 
     def attach(self, pid):
@@ -136,6 +171,9 @@ class ChildJob(AbstractContextManager):
                 self.api.CloseHandle(handle)
 
     def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
         if self.handle:
             self.api.CloseHandle(self.handle)
             self.handle = None
@@ -184,31 +222,32 @@ def bounded_child(command, *, seconds, cwd=None):
                 try:
                     process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
+                    # The kernel terminates all members on the last job close.
+                    # Reap the terminated child before unwinding the desktop lock.
+                    job.close()
+                    process.wait()
                     raise ReadFailure(
                         "CHILD_STOP_UNCONFIRMED", stop_round=True
                     ) from None
-                for stream in (process.stdin, process.stdout):
-                    if stream:
-                        stream.close()
+                finally:
+                    for stream in (process.stdin, process.stdout):
+                        if stream:
+                            stream.close()
 
 
 def collect_in_child(platform, requested, seconds):
-    deadline = time.monotonic() + seconds
-    value = bounded_child(
-        [sys.executable, "-m", "app.uia_sales_child", platform, requested],
-        seconds=seconds,
-        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    )
-    if value.get("error") == "WINDOW_MISSING":
-        # Shell launch belongs outside the kill-on-close Job: WeChat is the
-        # user's application and must never become a disposable Reader child.
-        with Mutex(NAV_MUTEX):
+    with Mutex(DESKTOP_MUTEX):
+        deadline = time.monotonic() + seconds
+        command = [sys.executable, "-m", "app.uia_sales_child", platform, requested]
+        cwd = Path(__file__).resolve().parents[1]
+        value = bounded_child(command, seconds=seconds, cwd=cwd)
+        if value.get("error") == "WINDOW_MISSING":
+            # The previous child has exited. Keep the user's app outside its Job.
             launch_shortcut(platform)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ReadFailure("SCAN_TIMEOUT")
-        value = bounded_child([sys.executable, "-m", "app.uia_sales_child", platform, requested, "wait-open"],
-                              seconds=remaining, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ReadFailure("SCAN_TIMEOUT")
+            value = bounded_child([*command, "wait-open"], seconds=remaining, cwd=cwd)
     if value.get("error"):
         raise ReadFailure(value["error"], stop_round=value.get("stop_round") is True)
     if value.get("status") not in {"SUCCESS", "PARTIAL"} or not isinstance(
@@ -219,7 +258,7 @@ def collect_in_child(platform, requested, seconds):
 
 
 def collect_jincheng_scan(mode, argument, *, seconds=120):
-    with Mutex(ROUND_MUTEX):
+    with Mutex(DESKTOP_MUTEX):
         return bounded_child(
             [
                 sys.executable, "-m", "app.uia_sales_child", "jincheng-scan",
