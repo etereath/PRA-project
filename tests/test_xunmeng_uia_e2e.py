@@ -16,7 +16,8 @@ from app.adapters.windows_uia_readonly import Node
 from app.adapters.xunmeng_products import PLATFORM, Tree, parse_product_list
 from app.adapters.xunmeng_uia_write import (
     ACTIONS, LiveXunmengWritePort, _price_input, extract_price_dialog_subtree,
-    inspect_edit, inspect_xunmeng_auto_relist_switch, register_xunmeng_uia_handlers,
+    extract_stock_dialog_subtree, inspect_edit, inspect_stock_dialog,
+    inspect_xunmeng_auto_relist_switch, register_xunmeng_uia_handlers,
 )
 from app.automation_models import AutomationJob, AutomationRunOutcome
 from app.enums import AutomationRunStatus
@@ -99,9 +100,55 @@ class FixtureDesktop:
 def fixture_port(raw):
     port = object.__new__(LiveXunmengWritePort)
     port.desktop = FixtureDesktop(raw)
-    port._price_open = False
+    port._modal_kind = None
+    port._edit = None
+    port._price = None
+    port._stock_target = port._stock_switch = None
+    port._auto_relist_off = True
     port._listing = port._staged = None
     return port
+
+
+def test_real_card_price_and_stock_modals_replay_offline():
+    # 1. Card quick-price modal (from product list card, no edit page required)
+    price_raw = nodes("card_price_modal")
+    price_port = fixture_port(price_raw)
+    price_port._modal_kind = "price"
+    modal = price_port.read_price_dialog()
+    leaf = _price_input(modal)
+    assert modal[leaf]["value"] == "18.5"
+    price_port.set_edit_value(modal, leaf, "18.60")
+    price_port.check_confirmation("确认")
+    assert price_port.desktop.writes == [("set", 742, "18.6")]
+
+    # 2. Card quick-stock modal (UpdatePriceStockModal + embedded keypad InvokePattern)
+    stock_raw = nodes("card_stock_modal")
+    stock_port = fixture_port(stock_raw)
+    stock_port._modal_kind = "stock"
+    initial = inspect_stock_dialog(stock_port.read_stock_dialog())
+    assert (initial.value, initial.consignment_state) == ("1", "OFF")
+    stock_port._stock_switch = initial.consignment_switch
+    invoked = []
+    val_node = stock_raw[744]
+
+    def make_invoke(key_name):
+        def _invoke():
+            invoked.append(key_name)
+            val_node["name"] = val_node["name"][:-1] if key_name == "\uef11" else val_node["name"] + key_name
+        return _invoke
+
+    for i, n in enumerate(stock_raw):
+        if n["control_type"] == "ButtonControl" and n["name"] in {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\uef11"}:
+            stock_port.desktop.handles[i].GetInvokePattern = lambda k=n["name"]: SimpleNamespace(Invoke=make_invoke(k))
+
+    stock_port.set_stock_dialog_value(25)
+    assert invoked == ["\uef11", "2", "5"]
+    assert inspect_stock_dialog(stock_port.read_stock_dialog()).value == "25"
+    stock_port.check_confirmation("完成")
+    # Tampering the consignment switch inside the stock modal must fail before confirm.
+    stock_raw[749]["rect"] = [1233, 935, 1280, 981]
+    with pytest.raises(UiaExecutionError, match="XUNMENG_SWITCH_STATE_UNCONFIRMED"):
+        stock_port.check_confirmation("完成")
 
 
 def test_real_price_dialog_reindexes_and_writes_only_leaf_then_confirms_once():
@@ -459,7 +506,8 @@ class Replay:
         self.edit = nodes("product_edit")
         self.actions = []
         self.failure = ""
-        self.pending = None
+        self.pending_price = None
+        self.pending_stock = None
         self.price_dialog = [dict(control_type="GroupControl", name="", parent=None)]
         self.price_dialog.extend(dict(control_type=kind, name=label, parent=0, is_enabled=True, value=value)
                                  for kind, label, value in (("TextControl", "元/扎", None),
@@ -467,6 +515,14 @@ class Replay:
                                                             ("ButtonControl", "排首位", None),
                                                             ("ButtonControl", "有优势", None),
                                                             ("ButtonControl", "确认", None)))
+        self.stock_dialog = extract_stock_dialog_subtree(nodes("card_stock_modal"))
+        self._set_stock_dialog_text("150")
+
+    def _set_stock_dialog_text(self, text):
+        for n in self.stock_dialog:
+            if n["control_type"] == "TextControl" and n["name"] not in {"取消", "库存修改", "完成", "库存", "|", "退货是否转代卖", "\uef11"}:
+                n["name"] = text
+                return
 
     def reset_to_home(self):
         self.actions.append("首页")
@@ -487,42 +543,45 @@ class Replay:
     def read_edit(self):
         return deepcopy(self.edit)
 
-    def open_supply_price_row(self, tree, index):
-        assert tree == self.edit and index == 684
-        self.actions.append("供货价")
+    def open_card_price(self, product):
+        self.actions.append("卡片价格")
+        self.price_dialog[2]["value"] = str(product.price)
 
     def read_price_dialog(self):
         return deepcopy(self.price_dialog)
 
     def set_edit_value(self, tree, index, text):
-        assert tree[index]["control_type"] == "EditControl"
-        if tree == self.price_dialog:
-            assert index == 2
-            self.actions.append("元/扎")
-            self.pending = self.price_dialog[index]["value"] = text
-        else:
-            assert tree == self.edit and index == 703
-            self.actions.append("可售数量")
-            self.edit[702]["value"] = self.edit[703]["value"] = text
+        assert tree[index]["control_type"] == "EditControl" and index == 2
+        self.actions.append("元/扎")
+        self.pending_price = self.price_dialog[index]["value"] = text
 
-    def confirm_price_dialog(self):
-        self.actions.append("弹层确认")
-        self.edit[692]["name"] = self.pending
+    def open_card_stock(self, product):
+        self.actions.append("卡片库存")
+        self._set_stock_dialog_text(str(product.inventory))
+
+    def read_stock_dialog(self):
+        return deepcopy(self.stock_dialog)
+
+    def set_stock_dialog_value(self, target_inventory):
+        self.actions.append("库存键盘")
+        self.pending_stock = str(target_inventory)
+        self._set_stock_dialog_text(self.pending_stock)
 
     def prepare_listing_confirmation(self, product, action):
         assert product.digest == parse_all(self.cards).rows[0].digest
         self.actions.append(action)
 
     def check_confirmation(self, confirmation):
-        assert confirmation in {"上架", "下架", "确认修改", "确认"}
+        assert confirmation in {"上架", "下架", "确认", "完成"}
         if self.failure == "focus":
             raise RuntimeError("focus lost")
 
     def submit_once(self, confirmation):
         self.actions.append("提交:" + confirmation)
-        if confirmation == "确认修改":
-            self.cards[78]["name"] = self.edit[692]["name"]
-            self.cards[74]["name"] = self.edit[702]["value"]
+        if confirmation == "确认":
+            self.cards[78]["name"] = self.edit[692]["name"] = self.pending_price
+        elif confirmation == "完成":
+            self.cards[74]["name"] = self.edit[702]["value"] = self.edit[703]["value"] = self.pending_stock
         if confirmation in {"上架", "下架"} or self.failure == "relist":
             self.cards[63]["name"] = "已下架" if confirmation == "下架" else "出售中"
         if self.failure == "switch":
@@ -599,8 +658,9 @@ def test_restock_then_separate_online_price_and_offline(tmp_path):
         item, = result["items"]
         assert (item.get("operation_result") or item.get("status")) == "VERIFIED", result
         assert (item["actual_inventory"], item["actual_status"]) == (160, expected)
-    assert [s for s in port.actions if s.startswith("提交:")] == ["提交:确认修改", "提交:上架", "提交:确认修改", "提交:下架"]
-    assert port.actions.count("供货价") == 1 and port.actions.count("元/扎") == 1 and port.actions.count("弹层确认") == 1
+    assert [s for s in port.actions if s.startswith("提交:")] == ["提交:完成", "提交:上架", "提交:确认", "提交:下架"]
+    assert port.actions.count("卡片价格") == 1 and port.actions.count("元/扎") == 1
+    assert port.actions.count("卡片库存") == 1 and port.actions.count("库存键盘") == 1
     assert not {"排首位", "有优势"} & set(port.actions)
     assert parse_all(port.cards).rows[0].price == inspect_edit(port.edit).price
     assert str(inspect_edit(port.edit).price) == "4.30"
@@ -614,7 +674,7 @@ def test_post_submit_unknown_stops_batch_and_reconcile_is_readonly(tmp_path, fai
     result = execute(tmp_path, port, request)
     assert result["status"] == "UNKNOWN"
     assert [i["operation_result"] for i in result["items"]] == ["NEEDS_RECONCILIATION", "NOT_ATTEMPTED"]
-    assert port.actions.count("提交:确认修改") == 1
+    assert port.actions.count("提交:完成") == 1
     reconcile = build_listing_action_reconcile_request(request, result, operation_id=request["items"][0]["operation_id"])
     assert build_listing_action_reconcile_request(request, result, operation_id=request["items"][0]["operation_id"])[
         "execution_attempt_id"] == reconcile["execution_attempt_id"]
@@ -671,16 +731,16 @@ def test_three_item_price_batch_preserves_verified_prefix(tmp_path):
             return self.read_edit()
 
         def submit_once(self, confirmation):
-            assert confirmation == "确认修改"
+            assert confirmation == "确认"
             self.actions.append("提交:" + confirmation)
-            self.cards[(78, 128, 180)[self.current]]["name"] = self.pending
+            self.cards[(78, 128, 180)[self.current]]["name"] = self.pending_price
             if self.current == 1:
                 raise RuntimeError("lost confirmation")
 
     port = ThreeCards()
     result = execute(tmp_path, port, requests(port, "UPDATE_PRICE", count=3))
     assert [i["status"] for i in result["items"]] == ["VERIFIED", "UNKNOWN", "NOT_ATTEMPTED"]
-    assert port.actions.count("提交:确认修改") == 2
+    assert port.actions.count("提交:确认") == 2
 
 
 def test_transient_post_submit_read_failure_reconciles(tmp_path):
@@ -702,7 +762,7 @@ def test_transient_post_submit_read_failure_reconciles(tmp_path):
     reconcile = build_listing_action_reconcile_request(request, result, operation_id=request["items"][0]["operation_id"])
     readback = execute(tmp_path, port, reconcile)["items"][0]
     assert readback["operation_result"] == "VERIFIED" and readback["actual_status"] == "offline"
-    assert port.actions.count("提交:确认修改") == 1
+    assert port.actions.count("提交:完成") == 1
 
 
 def test_full_scan_does_not_project_expired_as_offline(runtime, tmp_path):

@@ -244,6 +244,7 @@ class JinchengDesktop(ReadOnlyDesktop):
         super().__init__(sdk, WINDOWS["jincheng"], sleeper=sleeper)
         self.seconds = float(seconds)
         self.deadline = time.monotonic() + self.seconds
+        self._last_product_frame_rect = None
 
     def nodes(self):
         nodes = super().nodes()
@@ -398,6 +399,7 @@ class JinchengDesktop(ReadOnlyDesktop):
 
     def observe_products(self):
         frame, document = self.wait_read(self._product_page)
+        self._last_product_frame_rect = frame.rect
         visible = any(
             node.visible
             and node.name.strip() in _TAILS
@@ -408,13 +410,17 @@ class JinchengDesktop(ReadOnlyDesktop):
         return JinchengProductFrame(tokens, True, visible, _scroll_percent(frame) == 100)
 
     def _product_scroll(self, *, upward=False):
-        frame, _ = self.wait_read(self._product_page)
-        left, top, right, bottom = frame.rect
+        if upward or self._last_product_frame_rect is None:
+            frame, _ = self.wait_read(self._product_page)
+            rect = frame.rect
+        else:
+            rect = self._last_product_frame_rect
+        left, top, right, bottom = rect
         self.scroll_read_only(
             (left + right) / 2,
             top + 0.65 * (bottom - top),
             upward=upward,
-            notches=48 if upward else 6,
+            notches=48 if upward else 10,
         )
 
     def scroll_products(self):

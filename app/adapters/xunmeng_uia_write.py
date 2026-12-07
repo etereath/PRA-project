@@ -53,8 +53,8 @@ def _rect(node):
     return rect
 
 
-def _switch(tree):
-    label = _label(tree, "补货自动上架", SWITCH_UNKNOWN)
+def _switch(tree, label_name="补货自动上架"):
+    label = _label(tree, label_name, SWITCH_UNKNOWN)
     container = tree.nodes[label]["parent"]
     siblings = tree.children[tree.nodes[container]["parent"]]
     track = _one((i for i in siblings if tree.has_class(i, "u-switch")
@@ -159,15 +159,19 @@ class XunmengWritePort(Protocol):
         ...
     def open_edit(self, product: Product) -> list[dict]: ...
     def read_edit(self) -> list[dict]: ...
-    def open_supply_price_row(self, nodes, index) -> None: ...
+    def open_card_price(self, product: Product) -> None: ...
     def read_price_dialog(self) -> list[dict]:
         """Return the focused price dialog subtree with relative parent indices."""
         ...
     def set_edit_value(self, nodes, index, text: str) -> None:
         """Set only this EditControl, checking that its capture still identifies it."""
         ...
-    def confirm_price_dialog(self) -> None:
-        """Click the layer-2 price modal '确认' button to stage the price onto the edit form."""
+    def open_card_stock(self, product: Product) -> None: ...
+    def read_stock_dialog(self) -> list[dict]:
+        """Return the focused card stock drawer subtree with relative parent indices."""
+        ...
+    def set_stock_dialog_value(self, target_inventory: int) -> None:
+        """Edit stock via the modal numeric keypad without touching the consignment switch."""
         ...
     def prepare_listing_confirmation(self, product: Product, action: str) -> None:
         """Leave edit without saving; bind the action prompt to this unique card."""
@@ -253,6 +257,64 @@ def extract_price_dialog_subtree(nodes):
             for i in indices]
 
 
+_KEYPAD_KEYS = frozenset({"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\uef11"})
+
+
+@dataclass(frozen=True)
+class StockDialog:
+    value: str
+    consignment_state: str
+    consignment_switch: tuple[int, int, int]
+
+
+def _stock_box(tree):
+    code = "XUNMENG_STOCK_DIALOG_UNCONFIRMED"
+    box = _one((i for i, n in enumerate(tree.nodes) if n["visible"]
+                and n["control_type"] == "GroupControl"
+                and tree.has_class(i, "u-drawer-content")
+                and tree.has_class(i, "u-drawer-bottom")), code)
+    if not any(tree.has_class(i, "u-drawer") for i in _lineage(tree, tree.nodes[box]["parent"])):
+        raise UiaExecutionError(code)
+    indices = list(tree.branch(box))
+    visible = [i for i in indices if tree.nodes[i]["visible"]]
+    texts = tree.texts(visible)
+    if not {"库存修改", "取消", "完成", "库存", "退货是否转代卖"} <= set(texts):
+        raise UiaExecutionError(code)
+    _one(_named(tree, "取消", "TextControl", visible), code)
+    _one(_named(tree, "完成", "TextControl", visible), code)
+    _one((i for i in visible if tree.has_class(i, "content-li-box")), code)
+    # Embedded uni-transition numeric keypad exposes enabled ButtonControls even
+    # while CSS transform offsets their bounding rects below the viewport.
+    for key in _KEYPAD_KEYS:
+        btn = _one(_named(tree, key, "ButtonControl", indices), code)
+        if not tree.nodes[btn]["is_enabled"]:
+            raise UiaExecutionError(code)
+    return box
+
+
+def extract_stock_dialog_subtree(nodes):
+    tree = Tree.supplier_window(nodes)
+    root = _stock_box(tree)
+    indices = list(tree.branch(root))
+    local = {i: j for j, i in enumerate(indices)}
+    return [dict(nodes[i], parent=local.get(nodes[i]["parent"]), depth=nodes[i]["depth"] - nodes[root]["depth"])
+            for i in indices]
+
+
+def inspect_stock_dialog(nodes):
+    code = "XUNMENG_STOCK_DIALOG_UNCONFIRMED"
+    tree = Tree(nodes)
+    visible = [i for i, n in enumerate(nodes) if n["visible"]]
+    if not {"库存修改", "取消", "完成", "库存", "退货是否转代卖"} <= set(tree.texts(visible)):
+        raise UiaExecutionError(code)
+    value_box = _one((i for i in visible if tree.has_class(i, "content-li-box")), code)
+    value = "".join(t for t in tree.texts(tree.branch(value_box)) if t != "|")
+    if value and not re.fullmatch(r"[0-9]+", value):
+        raise UiaExecutionError(code)
+    state, offset = _switch(tree, label_name="退货是否转代卖")
+    return StockDialog(value, state, offset)
+
+
 def _search_empty(tree):
     code = "XUNMENG_SEARCH_UNCONFIRMED"
     label = _one(_named(tree, "搜索", "TextControl"), code)
@@ -280,9 +342,21 @@ class LiveXunmengWritePort:
         sdk.Logger.SetLogFile("")
         self.desktop = ReadOnlyDesktop(sdk, WINDOWS["xunmeng"])
         self.runtime_db_path = runtime_db_path
-        self._price_open = False
+        self._modal_kind = None
         self._price = None
+        self._stock_target = None
+        self._stock_switch = None
+        self._auto_relist_off = False
+        self._edit = None
         self._listing = self._staged = None
+
+    @property
+    def _price_open(self):
+        return self._modal_kind == "price"
+
+    @_price_open.setter
+    def _price_open(self, value):
+        self._modal_kind = "price" if value else (None if self._modal_kind == "price" else self._modal_kind)
 
     def _activate(self):
         if self.desktop.activated:
@@ -315,7 +389,10 @@ class LiveXunmengWritePort:
                 self._live = live
                 return Tree.supplier_window(nodes)
             except Exception as exc:
-                if getattr(exc, "hresult", None) not in {-2147220991, 0x80040201} or attempt == 2:
+                if (
+                    type(exc).__name__ != "COMError"
+                    and getattr(exc, "hresult", None) not in {-2147220991, 0x80040201}
+                ) or attempt == 2:
                     raise
                 self.desktop.sleep(0.15)
         raise UiaExecutionError("XUNMENG_TREE_UNSTABLE")
@@ -402,6 +479,13 @@ class LiveXunmengWritePort:
         return any(n["visible"] and tree.has_class(i, "u-mode-center-box") for i, n in enumerate(tree.nodes))
 
     @staticmethod
+    def _has_stock_box(tree):
+        return any(
+            n["visible"] and tree.has_class(i, "u-drawer-content") and tree.has_class(i, "u-drawer-bottom")
+            for i, n in enumerate(tree.nodes)
+        )
+
+    @staticmethod
     def _active_frame(tree):
         frames = [i for i in _named(tree, "Page-Frame", "DocumentControl") if tree.nodes[i]["visible"]]
         if not frames:
@@ -428,6 +512,12 @@ class LiveXunmengWritePort:
     def reset_to_home(self):
         self._activate()
         tree = self._capture()
+        if self._has_stock_box(tree):
+            box = _stock_box(tree)
+            self._overlays(tree, allowed=box)
+            cancel = _one(_named(tree, "取消", "TextControl", tree.branch(box)), "XUNMENG_CLOSE_UNCONFIRMED")
+            self._click(tree, cancel)
+            tree = self._wait(self._closed_stock)
         if self._has_box(tree):
             box = _price_box(tree)
             self._overlays(tree, allowed=box)
@@ -439,7 +529,9 @@ class LiveXunmengWritePort:
         if self._editing(tree):
             tree = self._leave_edit(tree)
         self._listing = self._staged = None
-        self._price_open = False
+        self._modal_kind = None
+        self._stock_target = self._stock_switch = None
+        self._edit = None
         if self._list_page(tree) is None:
             self._workbench_entry(tree)
         return True
@@ -553,6 +645,7 @@ class LiveXunmengWritePort:
 
         tree = self._wait(opened)
         self._edit = inspect_edit(tree.nodes)
+        self._auto_relist_off = self._edit.auto_state == "OFF"
         return tree.nodes
 
     def _edit_page(self, tree, price=False):
@@ -567,24 +660,33 @@ class LiveXunmengWritePort:
         self._edit_page(tree, self._price_open)
         return tree.nodes
 
-    def open_supply_price_row(self, nodes, index):
-        if index != _form_row(Tree(nodes), "供货价") or inspect_edit(nodes) != self._edit:
-            raise UiaExecutionError("XUNMENG_PRICE_ROW_UNCONFIRMED")
+    def _card_field(self, tree, product, cls_name):
+        page = self._list_page(tree)
+        if page is None or page.completeness != "COMPLETE" or product not in page.rows or not product.unique:
+            raise UiaExecutionError("XUNMENG_PRODUCT_CHANGED")
+        root = _one((i for i in range(len(tree.nodes)) if tree.has_class(i, "product-item")
+                     and _card(tree, i).identity == product.identity), "XUNMENG_IDENTITY_NOT_UNIQUE")
+        return _one((i for i in tree.children[root] if tree.has_class(i, cls_name)), "XUNMENG_CARD_ACTION_UNCONFIRMED")
 
-        def price_row(t):
-            self._edit_page(t)
-            row = _form_row(t, "供货价")
-            _one((i for i in t.children[row] if t.has_class(i, "uicon-arrow-right")), "XUNMENG_PRICE_ROW_UNCONFIRMED")
-            return row
+    def _return_to_list(self):
+        tree = self._clean()
+        if self._editing(tree):
+            self._edit_page(tree)
+            self._leave_edit(tree)
+        self._edit = None
+        self.read_all_from_start()
 
-        tree, row = self._reveal(price_row)
-        self._click(tree, row, (120, 80))
+    def open_card_price(self, product):
+        self._return_to_list()
+        tree, idx = self._reveal(lambda t: self._card_field(t, product, "price"))
+        self._click(tree, idx, (120, 80))
 
         def opened(t):
             if self._has_box(t):
                 try:
-                    self._edit_page(t, True)
-                    return t.nodes[_price_box(t)]["rect"]
+                    box = _price_box(t)
+                    self._overlays(t, allowed=box)
+                    return t.nodes[box]["rect"]
                 except UiaExecutionError as exc:
                     if str(exc) != "XUNMENG_PRICE_DIALOG_UNCONFIRMED":
                         raise
@@ -593,30 +695,110 @@ class LiveXunmengWritePort:
             return None
 
         self._wait(opened)
-        self._price_open = True
+        self._modal_kind = "price"
         self._price = None
+
+    def open_card_stock(self, product):
+        self._return_to_list()
+        tree, idx = self._reveal(lambda t: self._card_field(t, product, "stock"))
+        self._click(tree, idx, (120, 80))
+
+        def opened(t):
+            if self._has_stock_box(t):
+                try:
+                    box = _stock_box(t)
+                    self._overlays(t, allowed=box)
+                    dialog = inspect_stock_dialog(extract_stock_dialog_subtree(t.nodes))
+                    return (t.nodes[box]["rect"], dialog.value, dialog.consignment_switch)
+                except UiaExecutionError as exc:
+                    if str(exc) not in {"XUNMENG_STOCK_DIALOG_UNCONFIRMED", SWITCH_UNKNOWN}:
+                        raise
+                    return None
+            self._overlays(t)
+            return None
+
+        tree = self._wait(opened)
+        dialog = inspect_stock_dialog(extract_stock_dialog_subtree(tree.nodes))
+        self._modal_kind = "stock"
+        self._stock_target = None
+        self._stock_switch = dialog.consignment_switch
 
     def read_price_dialog(self):
         tree = self._capture()
-        self._edit_page(tree, True)
+        if self._edit is not None:
+            self._edit_page(tree, True)
+        else:
+            self._overlays(tree, allowed=_price_box(tree))
         return extract_price_dialog_subtree(tree.nodes)
+
+    def read_stock_dialog(self):
+        tree = self._capture()
+        self._overlays(tree, allowed=_stock_box(tree))
+        return extract_stock_dialog_subtree(tree.nodes)
+
+    def _invoke_stock_key(self, key_name):
+        tree = self._capture()
+        box = _stock_box(tree)
+        self._overlays(tree, allowed=box)
+        btn = _one(_named(tree, key_name, "ButtonControl", tree.branch(box)), "XUNMENG_STOCK_DIALOG_UNCONFIRMED")
+        control = self._live[btn].control
+        if not control.IsEnabled:
+            raise UiaExecutionError("XUNMENG_STOCK_DIALOG_UNCONFIRMED")
+        pattern = control.GetInvokePattern()
+        if pattern is None:
+            raise UiaExecutionError("XUNMENG_STOCK_DIALOG_UNCONFIRMED")
+        self.desktop.foreground()
+        pattern.Invoke()
+        self.desktop.foreground()
+        self.desktop.sleep(0.2)
+
+    def set_stock_dialog_value(self, target_inventory):
+        if (self._modal_kind != "stock" or not self._auto_relist_off
+                or type(target_inventory) is not int or target_inventory < 0):
+            raise UiaExecutionError("XUNMENG_INPUT_CHANGED")
+        target_text = str(target_inventory)
+        dialog = inspect_stock_dialog(self.read_stock_dialog())
+        if dialog.consignment_switch != self._stock_switch:
+            raise UiaExecutionError(SWITCH_UNKNOWN)
+        for _ in range(len(dialog.value) + 2):
+            if not dialog.value:
+                break
+            self._invoke_stock_key("\uef11")
+            dialog = inspect_stock_dialog(self.read_stock_dialog())
+            if dialog.consignment_switch != self._stock_switch:
+                raise UiaExecutionError(SWITCH_UNKNOWN)
+        if dialog.value != "":
+            raise UiaExecutionError("XUNMENG_STOCK_INPUT_MISMATCH")
+        for ch in target_text:
+            self._invoke_stock_key(ch)
+        dialog = inspect_stock_dialog(self.read_stock_dialog())
+        if dialog.consignment_switch != self._stock_switch:
+            raise UiaExecutionError(SWITCH_UNKNOWN)
+        if dialog.value != target_text:
+            raise UiaExecutionError("XUNMENG_STOCK_INPUT_MISMATCH")
+        self._stock_target = target_inventory
 
     def set_edit_value(self, nodes, index, text):
         tree = self._capture()
-        self._edit_page(tree, self._price_open)
         if self._price_open:
+            if self._edit is not None:
+                self._edit_page(tree, True)
+            else:
+                self._overlays(tree, allowed=_price_box(tree))
             expected = _price_input(nodes)
             field = _input_index(tree, tree.branch(_price_box(tree)), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
             self._guard_click(tree, field)
         else:
+            self._edit_page(tree, False)
             old = Tree.supplier_window(nodes)
             code = "XUNMENG_INVENTORY_INPUT_UNCONFIRMED"
             expected = _input_index(old, old.branch(_form_row(old, "可售数量")), code)
             field = _input_index(tree, tree.branch(_form_row(tree, "可售数量")), code)
         control = self._live[field].control
+        auto_ok = (self._edit.auto_state == "OFF") if self._edit is not None else self._auto_relist_off
         if (expected != index or nodes[index]["runtime_id"] != tree.nodes[field]["runtime_id"]
                 or nodes[index]["value"] != tree.nodes[field]["value"]
-                or self._edit.auto_state != "OFF" or not control.IsEnabled or control.IsPassword):
+                or not auto_ok or not control.IsEnabled or control.IsPassword):
             raise UiaExecutionError("XUNMENG_INPUT_CHANGED")
         pattern = control.GetValuePattern()
         if not pattern or pattern.IsReadOnly:
@@ -629,33 +811,10 @@ class LiveXunmengWritePort:
         else:
             self._edit = replace(self._edit, inventory=int(text))
 
-    def confirm_price_dialog(self):
-        """Stage the layer-2 supply-price modal onto the edit form without saving to server."""
-        tree, index = self._confirmation("确认")
-        self._click(tree, index)
-
-        def confirmed(t):
-            if self._has_box(t):
-                box = _price_box(t)
-                self._overlays(t, allowed=box)
-                if "金额最小单位为角" in t.texts(t.branch(box)):
-                    raise UiaExecutionError("XUNMENG_PRICE_STEP_UNSUPPORTED")
-                return None
-            self._overlays(t)
-            return True
-
-        self._wait(confirmed)
-        self._price_open = False
-        if self._price is not None:
-            self._edit = replace(self._edit, price=self._price)
-
     def prepare_listing_confirmation(self, product, action):
         if action not in {"上架", "下架"}:
             raise UiaExecutionError("XUNMENG_CARD_ACTION_UNCONFIRMED")
-        tree = self._clean()
-        self._edit_page(tree)
-        self._leave_edit(tree)
-        self.read_all_from_start()
+        self._return_to_list()
         self._reveal(lambda t: self._card_button(t, product, action))
         self._listing = product, action
 
@@ -664,7 +823,10 @@ class LiveXunmengWritePort:
             return self._reveal(lambda t: self._card_button(t, self._listing[0], label))
         if label == "确认" and self._price_open:
             tree = self._capture()
-            self._edit_page(tree, True)
+            if self._edit is not None:
+                self._edit_page(tree, True)
+            else:
+                self._overlays(tree, allowed=_price_box(tree))
             box = _price_box(tree)
             field = _input_index(tree, tree.branch(box), "XUNMENG_PRICE_DIALOG_UNCONFIRMED")
             try:
@@ -674,7 +836,17 @@ class LiveXunmengWritePort:
             if cur_val != self._price:
                 raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH")
             return tree, _one(_named(tree, label, "ButtonControl", tree.branch(box)), "XUNMENG_CONFIRM_UNCONFIRMED")
-        if label == "确认修改" and not self._price_open:
+        if label == "完成" and self._modal_kind == "stock":
+            tree = self._capture()
+            box = _stock_box(tree)
+            self._overlays(tree, allowed=box)
+            dialog = inspect_stock_dialog(extract_stock_dialog_subtree(tree.nodes))
+            if dialog.consignment_switch != self._stock_switch:
+                raise UiaExecutionError(SWITCH_UNKNOWN)
+            if self._stock_target is None or dialog.value != str(self._stock_target):
+                raise UiaExecutionError("XUNMENG_STOCK_INPUT_MISMATCH")
+            return tree, _one(_named(tree, label, "TextControl", tree.branch(box)), "XUNMENG_CONFIRM_UNCONFIRMED")
+        if label == "确认修改" and self._modal_kind is None:
             def save(t):
                 self._edit_page(t)
                 return _one(_named(t, label, "ButtonControl"), "XUNMENG_CONFIRM_UNCONFIRMED")
@@ -689,6 +861,23 @@ class LiveXunmengWritePort:
     def _closed_price(self, tree):
         if self._has_box(tree):
             self._overlays(tree, allowed=_price_box(tree))
+            return None
+        self._overlays(tree)
+        return True
+
+    def _closed_price_after_confirm(self, tree):
+        if self._has_box(tree):
+            box = _price_box(tree)
+            self._overlays(tree, allowed=box)
+            if "金额最小单位为角" in tree.texts(tree.branch(box)):
+                raise UiaExecutionError("XUNMENG_PRICE_STEP_UNSUPPORTED")
+            return None
+        self._overlays(tree)
+        return True
+
+    def _closed_stock(self, tree):
+        if self._has_stock_box(tree):
+            self._overlays(tree, allowed=_stock_box(tree))
             return None
         self._overlays(tree)
         return True
@@ -729,8 +918,12 @@ class LiveXunmengWritePort:
         tree, index = self._confirmation(confirmation)
         self._click(tree, index)
         if confirmation == "确认":
-            self._wait(self._closed_price)
-            self._price_open = False
+            self._wait(self._closed_price_after_confirm)
+            self._modal_kind = None
+        elif confirmation == "完成":
+            self._wait(self._closed_stock)
+            self._modal_kind = None
+            self._stock_target = self._stock_switch = None
         elif confirmation == "确认修改":
             self._wait(self._list_page)
         else:
@@ -753,12 +946,8 @@ class LiveXunmengWritePort:
                 self._wait(confirmed)
 
 
-def _stage_price(port, nodes, price):
-    tree = Tree(nodes)
-    row = _form_row(tree, "供货价")
-    _one((i for i in tree.children[row] if tree.has_class(i, "uicon-arrow-right")),
-         "XUNMENG_PRICE_ROW_UNCONFIRMED")
-    port.open_supply_price_row(nodes, row)
+def _stage_card_price(port, product, price):
+    port.open_card_price(product)
     modal = port.read_price_dialog()
     port.set_edit_value(modal, _price_input(modal), str(price))
     fresh = port.read_price_dialog()
@@ -769,7 +958,17 @@ def _stage_price(port, nodes, price):
         raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH") from None
     if parsed_val != price:
         raise UiaExecutionError("XUNMENG_PRICE_INPUT_MISMATCH")
-    port.confirm_price_dialog()
+
+
+def _stage_card_stock(port, product, old_inventory, target_inventory):
+    port.open_card_stock(product)
+    before = inspect_stock_dialog(port.read_stock_dialog())
+    if before.value != str(old_inventory):
+        raise UiaExecutionError("XUNMENG_EXPECTED_OLD_MISMATCH")
+    port.set_stock_dialog_value(target_inventory)
+    after = inspect_stock_dialog(port.read_stock_dialog())
+    if after.value != str(target_inventory) or after.consignment_switch != before.consignment_switch:
+        raise UiaExecutionError("XUNMENG_STAGED_FORM_MISMATCH")
 
 
 def _read(port, item, *, legacy=False, preflight=False):
@@ -893,21 +1092,13 @@ def _handle_inner(action, port_factory, ctx, item):
     if refreshed != edit:
         raise UiaExecutionError("XUNMENG_EDIT_CHANGED")
     if action == "UPDATE_PRICE":
-        _stage_price(port, nodes, target[1])
-        confirmation = "确认修改"
+        _stage_card_price(port, row, target[1])
+        confirmation = "确认"
     elif action == "UPDATE_EXPOSURE":
-        tree = Tree(nodes)
-        index = _input_index(tree, tree.branch(_form_row(tree, "可售数量")), "XUNMENG_INVENTORY_INPUT_UNCONFIRMED")
-        port.set_edit_value(nodes, index, str(target[2]))
-        confirmation = "确认修改"
+        _stage_card_stock(port, row, row.inventory, target[2])
+        confirmation = "完成"
     else:
         confirmation = "上架" if action == "SET_ONLINE" else "下架"
-    staged = inspect_edit(port.read_edit())
-    _require_auto_relist_off(staged, ctx)
-    if (staged.name, staged.grade, staged.switches, staged.price, staged.inventory) != (
-            edit.name, edit.grade, edit.switches, target[1], target[2]):
-        raise UiaExecutionError("XUNMENG_STAGED_FORM_MISMATCH")
-    if action in {"SET_OFFLINE", "SET_ONLINE"}:
         port.prepare_listing_confirmation(row, confirmation)
     port.check_confirmation(confirmation)
     if item.get("task_expires_at") and datetime.fromisoformat(item["task_expires_at"]) <= ctx.worker.now():
