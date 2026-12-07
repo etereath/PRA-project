@@ -92,8 +92,8 @@ def _all_products_selected(document):
             node.visible
             and node.kind == "GroupControl"
             and node.depth == tab.depth - 2
-            and abs(node.rect[0] - left) <= 2
-            and abs(node.rect[2] - right) <= 2
+            and left - 4 <= node.rect[0] < node.rect[2] <= right + 4
+            and (node.rect[2] - node.rect[0]) >= (right - left) * 0.6
             and bottom < node.rect[1] <= bottom + (bottom - top)
             and 1 <= node.rect[3] - node.rect[1] <= (bottom - top) / 2
             for node in document
@@ -242,7 +242,9 @@ def _order_detail(tokens, group):
 class JinchengDesktop(ReadOnlyDesktop):
     def __init__(self, sdk, *, seconds, sleeper=time.sleep):
         super().__init__(sdk, WINDOWS["jincheng"], sleeper=sleeper)
-        self.deadline = time.monotonic() + seconds
+        self.seconds = float(seconds)
+        self.deadline = time.monotonic() + self.seconds
+        self._last_product_frame_rect = None
 
     def nodes(self):
         nodes = super().nodes()
@@ -354,8 +356,9 @@ class JinchengDesktop(ReadOnlyDesktop):
 
     def restore_workbench(self):
         # Give the reserved cleanup interval to page reads, even after the
-        # round itself reached its read deadline.
-        self.deadline = time.monotonic() + 6
+        # round itself reached its read deadline; a populated product list takes
+        # ~2-3s per UIA capture, so 6s is too tight for 3 captures + navigation.
+        self.deadline = max(self.deadline, time.monotonic() + 25)
         nodes = self.nodes()
         if any(node.visible and node.name == "选择器" for node in nodes):
             self._picker_action(nodes, "取消")
@@ -388,6 +391,7 @@ class JinchengDesktop(ReadOnlyDesktop):
         return frame, document
 
     def open_all_products(self):
+        self._last_product_frame_rect = None
         self._navigate("商品管理")
         self.wait_read(lambda: self._product_page(require_all=False))
         self._navigate("全部")
@@ -396,6 +400,7 @@ class JinchengDesktop(ReadOnlyDesktop):
 
     def observe_products(self):
         frame, document = self.wait_read(self._product_page)
+        self._last_product_frame_rect = frame.rect
         visible = any(
             node.visible
             and node.name.strip() in _TAILS
@@ -406,8 +411,12 @@ class JinchengDesktop(ReadOnlyDesktop):
         return JinchengProductFrame(tokens, True, visible, _scroll_percent(frame) == 100)
 
     def _product_scroll(self, *, upward=False):
-        frame, _ = self.wait_read(self._product_page)
-        left, top, right, bottom = frame.rect
+        if upward or self._last_product_frame_rect is None:
+            frame, _ = self.wait_read(self._product_page)
+            rect = frame.rect
+        else:
+            rect = self._last_product_frame_rect
+        left, top, right, bottom = rect
         self.scroll_read_only(
             (left + right) / 2,
             top + 0.65 * (bottom - top),

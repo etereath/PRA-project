@@ -427,9 +427,9 @@ def test_worker_cli_registry_opt_in_and_fail_closed(tmp_path):
     jincheng = build_registry(["锦成:UPDATE_PRICE"], runtime_db=tmp_path / "isolated.sqlite3")
     assert jincheng.enabled_actions == {("锦成", "UPDATE_PRICE")}
 
-    with pytest.raises(ValueError, match="XUNMENG_LIVE_PORT_NOT_ENABLED"):
+    with pytest.raises(ValueError, match="XUNMENG_RUNTIME_DB_REQUIRED"):
         build_registry(["寻梦:UPDATE_PRICE"])
-    xunmeng = build_registry(["寻梦:UPDATE_PRICE"], port_factories={"寻梦": lambda: None})
+    xunmeng = build_registry(["寻梦:UPDATE_PRICE"], runtime_db=tmp_path / "isolated.sqlite3")
     assert xunmeng.enabled_actions == {("寻梦", "UPDATE_PRICE")}
 
     for bad in ("badformat", "未知平台:UPDATE_PRICE", "蚂蚁花团供应商:UNKNOWN_ACTION"):

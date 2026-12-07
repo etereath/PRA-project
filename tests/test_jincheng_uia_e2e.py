@@ -240,6 +240,7 @@ def test_only_active_item_confirmation_can_submit(tmp_path, bulk):
 
     desktop = SimpleNamespace(
         nodes=lambda: controls,
+        window=controls[0].control,
         document=ReadOnlyDesktop.document,
         sdk=SimpleNamespace(ControlFromPoint=from_point),
         foreground=lambda: None,
@@ -253,6 +254,45 @@ def test_only_active_item_confirmation_can_submit(tmp_path, bulk):
     else:
         port._document(card_confirmation=(row, "上架"))
         assert clicks == [971]
+
+
+def test_wmpf_hit_must_be_on_target_lineage_inside_jincheng_window(tmp_path):
+    nodes = []
+
+    def add(parent, name, kind, rect):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            Element=SimpleNamespace(GetRuntimeId=lambda: [idx]),
+            GetParentControl=lambda: parent.control if parent else None,
+            IsEnabled=True,
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    host = add(root, "Chrome Legacy Window", "PaneControl", full)
+    app = add(host, "AppIndex", "DocumentControl", full)
+    frame = add(app, "Page-Frame", "DocumentControl", full)
+    target = add(frame, "编辑", "ButtonControl", (20, 100, 100, 150))
+    child = add(target, "编辑", "TextControl", target.rect)
+    overlay = add(frame, "", "GroupControl", full)
+    overlay_text = add(overlay, "提示", "TextControl", target.rect)
+    sibling = add(app, "Other frame", "PaneControl", full)
+    external = add(None, "AppIndex", "DocumentControl", full)
+    desktop = SimpleNamespace(window=root.control, nodes=lambda: nodes[:-1], document=ReadOnlyDesktop.document,
+                              foreground=lambda: None, sdk=SimpleNamespace(ControlFromPoint=lambda x, y: hit.control))
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    for hit in (target, child, frame, app, host, root):
+        port._on_target(target)
+        port._document()
+    for hit in (sibling, external, overlay, overlay_text):
+        with pytest.raises(UiaExecutionError, match="JINCHENG_CONTROL_OCCLUDED"):
+            port._on_target(target)
+        code = "JINCHENG_MODAL_PRESENT" if hit in (overlay, overlay_text) else "JINCHENG_ACTIVE_FRAME_UNCONFIRMED"
+        with pytest.raises(UiaExecutionError, match=code):
+            port._document()
 
 
 def request_for(action, rows):
@@ -629,3 +669,306 @@ def test_runtime_mapping_observations_pending_and_d4_replay(tmp_path):
         )
         assert db.execute("SELECT COUNT(*) FROM inventory_transactions").fetchone()[0] == 0
         assert tuple(db.execute("SELECT current_qty,version FROM inventory_balances").fetchone()) == (17, 1)
+
+
+def test_jincheng_all_tab_underline_tolerates_minor_width_inset():
+    from app.adapters.jincheng_windows_scans import _all_products_selected
+
+    tab = SimpleNamespace(visible=True, kind="TextControl", depth=21, name="全部(33)", rect=(1288, 295, 1391, 328))
+    inset_line = SimpleNamespace(visible=True, kind="GroupControl", depth=19, name="", rect=(1288, 340, 1387, 345))
+    other_tab_line = SimpleNamespace(visible=True, kind="GroupControl", depth=19, name="", rect=(1414, 340, 1522, 345))
+    assert _all_products_selected([tab, inset_line])
+    assert not _all_products_selected([tab, other_tab_line])
+
+
+@pytest.mark.parametrize(("action", "expected_click", "modal_msg"), [
+    ("确认无误", "确认无误", "您设置的售价与市场均价差异大，请确认无误后再上架！"),
+    ("重新修改", "重新修改", "您设置的售价与市场均价差异大，请确认无误后再上架！"),
+    ("确认无误", None, "您的商品图片未进行更新上传，请上传最新商品图片！"),
+])
+def test_jincheng_price_diff_modal_handled_only_on_exact_match(tmp_path, action, expected_click, modal_msg):
+    nodes = []
+    clicks = []
+    open_flag = {"open": True}
+
+    def add(parent, name, kind, rect, *, cls=""):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName=cls,
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+            Click=lambda name=name, **kw: (clicks.append(name), open_flag.update(open=False)),
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    app = add(root, "AppIndex", "DocumentControl", full)
+    frame = add(app, "Page-Frame", "DocumentControl", full)
+    overlay = add(frame, "", "GroupControl", full, cls="mask mask-open")
+    add(overlay, "温馨提示", "TextControl", (100, 200, 300, 230))
+    add(overlay, modal_msg, "TextControl", (80, 240, 320, 290))
+    add(overlay, "确认无误", "TextControl", (100, 320, 180, 350))
+    add(overlay, "重新修改", "TextControl", (220, 320, 300, 350))
+
+    def live_nodes():
+        overlay.control.ClassName = "mask mask-open" if open_flag["open"] else "mask mask-close"
+        return nodes
+
+    desktop = SimpleNamespace(
+        window=root.control,
+        nodes=live_nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: frame.control),
+    )
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    if expected_click is None:
+        with pytest.raises(UiaExecutionError, match="JINCHENG_MODAL_UNCONFIRMED"):
+            port._document(price_diff_action=action)
+        assert clicks == []
+    else:
+        port._document(price_diff_action=action)
+        assert clicks == [expected_click]
+
+
+def test_jincheng_desktop_preserves_seconds_and_ignores_mask_close(tmp_path):
+    from app.adapters.jincheng_windows_scans import JinchengDesktop
+
+    desktop = JinchengDesktop(SimpleNamespace(), seconds=75)
+    assert desktop.seconds == 75.0
+    desktop.deadline = 0.0
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    port._refresh_deadline()
+    assert desktop.deadline > 10.0
+
+    nodes = []
+
+    def add(parent, name, kind, rect, *, cls=""):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName=cls,
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    frame = add(root, "Page-Frame", "DocumentControl", full)
+    closed = add(frame, "", "GroupControl", full, cls="mask ConfirmPop-index--mask mask-close")
+    add(closed, "您确定要下架全部商品？", "TextControl", (80, 200, 320, 260))
+    mock_desktop = SimpleNamespace(
+        window=root.control,
+        nodes=lambda: nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: closed.control),
+    )
+    JinchengWindowsWritePort(mock_desktop, tmp_path / "isolated.sqlite3")._document()
+
+    class COMError(Exception):
+        pass
+
+    calls = {"n": 0}
+
+    def flaky_nodes():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise COMError("stale WMPF frame")
+        return nodes
+
+    flaky_desktop = SimpleNamespace(**{**mock_desktop.__dict__, "nodes": flaky_nodes})
+    JinchengWindowsWritePort(flaky_desktop, tmp_path / "isolated.sqlite3")._document()
+    assert calls["n"] == 2
+
+
+def test_jincheng_set_online_handles_price_diff_before_card_confirmation(tmp_path):
+    row = cards()[0]
+    nodes = []
+    clicks = []
+    stage = {"s": 0}
+
+    def add(parent, name, kind, rect, *, cls=""):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName=cls,
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+            Click=lambda name=name, **kw: (clicks.append(name), stage.update(s=stage["s"] + 1)),
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    frame = add(root, "Page-Frame", "DocumentControl", full)
+    diff = add(frame, "", "GroupControl", full, cls="mask mask-open")
+    add(diff, "温馨提示", "TextControl", (100, 200, 300, 230))
+    add(diff, "您设置的售价与市场均价差异大，请确认无误后再上架！", "TextControl", (80, 240, 320, 290))
+    add(diff, "确认无误", "TextControl", (100, 320, 180, 350))
+    add(diff, "重新修改", "TextControl", (220, 320, 300, 350))
+    confirm = add(frame, "", "GroupControl", full, cls="mask mask-close")
+    add(confirm, f"您确定要上架{row.name}{row.grade.removesuffix('级')}级商品吗？", "TextControl", (80, 240, 320, 290))
+    add(confirm, "取消", "TextControl", (100, 320, 180, 350))
+    add(confirm, "确定", "TextControl", (220, 320, 300, 350))
+
+    def live_nodes():
+        diff.control.ClassName = "mask mask-open" if stage["s"] == 0 else "mask mask-close"
+        confirm.control.ClassName = "mask mask-open" if stage["s"] == 1 else "mask mask-close"
+        return nodes
+
+    desktop = SimpleNamespace(
+        window=root.control,
+        nodes=live_nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: frame.control),
+    )
+    JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")._document(
+        card_confirmation=(row, "上架"), price_diff_action="确认无误"
+    )
+    assert clicks == ["确认无误", "确定"]
+
+
+def test_jincheng_leave_edit_dismisses_quick_price_popup(tmp_path):
+    nodes = []
+    clicks = []
+    open_flag = {"open": True}
+
+    def add(parent, name, kind, rect):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName="",
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+            Click=lambda name=name, **kw: (clicks.append(name), open_flag.update(open=False)),
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    frame = add(root, "Page-Frame", "DocumentControl", full)
+    add(frame, "输入新单价：", "TextControl", (40, 200, 180, 230))
+    add(frame, "\uf056", "TextControl", (340, 120, 370, 150))
+
+    desktop = SimpleNamespace(
+        window=root.control,
+        nodes=lambda: nodes if open_flag["open"] else nodes[:2],
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: frame.control),
+    )
+    JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")._leave_edit()
+    assert clicks == ["\uf056"]
+
+
+def test_jincheng_locate_scrolls_up_when_card_hidden_under_sticky_header(tmp_path):
+    row = replace(cards()[0], listing_state="ONLINE", sold_out_badge=False, available_bunches=1)
+    scrolls = []
+    state = {"y": 113, "visible": False}
+
+    def build_nodes():
+        nodes = []
+
+        def add(parent, name, kind, rect, visible=True):
+            idx = len(nodes)
+            handle = SimpleNamespace(
+                ClassName="",
+                Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+                GetParentControl=lambda parent=parent: parent.control if parent else None,
+                IsEnabled=True,
+                IsPassword=False,
+            )
+            node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, visible)
+            nodes.append(node)
+            return node
+
+        root = add(None, "锦成入驻商家", "WindowControl", (0, 33, 700, 1259))
+        frame = add(root, "Page-Frame", "DocumentControl", (0, 33, 700, 1259))
+        add(frame, "商品管理", "TextControl", (20, 84, 140, 124))
+        add(frame, "全部(1)", "TextControl", (20, 295, 120, 328))
+        add(frame, "全部下架", "TextControl", (580, 360, 675, 391))
+        y = state["y"]
+        vis = state["visible"]
+        for name in (
+            "出售中",
+            f"{row.name}｜",
+            f"【{row.grade}级】",
+            row.specification,
+            "¥",
+            str(int(row.display_price)),
+            ".00",
+            "1",
+            "库存",
+            "编辑",
+            "下架",
+        ):
+            add(frame, name, "TextControl", (500, y - 14, 560, y + 14), visible=vis)
+        return nodes
+
+    def scroll_read_only(x, y, *, upward=False, notches=5):
+        scrolls.append(upward)
+        if upward:
+            state["y"] = 600
+            state["visible"] = True
+
+    desktop = SimpleNamespace(
+        window=None,
+        nodes=build_nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        _product_scroll=lambda *, upward=False: None,
+        scroll_read_only=scroll_read_only,
+        sdk=None,
+    )
+
+    def live_nodes():
+        ns = build_nodes()
+        desktop.window = ns[0].control
+        desktop.sdk = SimpleNamespace(ControlFromPoint=lambda x, y, n=ns[-2]: n.control)
+        return ns
+
+    desktop.nodes = live_nodes
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    located = port._locate(row, "编辑")
+    assert located.name == "编辑" and scrolls == [True]
+
+    # Transient occlusion while scroll settles should retry once cleanly.
+    hits = {"n": 0}
+
+    def flaky_hit(x, y):
+        hits["n"] += 1
+        return desktop._other_ctrl if hits["n"] == 1 else desktop._last_edit_ctrl
+
+    def live_nodes_flaky():
+        ns = build_nodes()
+        desktop.window = ns[0].control
+        desktop._other_ctrl = ns[2].control
+        desktop._last_edit_ctrl = ns[-2].control
+        desktop.sdk = SimpleNamespace(ControlFromPoint=flaky_hit)
+        return ns
+
+    desktop.nodes = live_nodes_flaky
+    located2 = port._locate(row, "编辑")
+    assert located2.name == "编辑" and hits["n"] == 2
