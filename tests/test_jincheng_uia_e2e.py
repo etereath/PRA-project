@@ -953,3 +953,22 @@ def test_jincheng_locate_scrolls_up_when_card_hidden_under_sticky_header(tmp_pat
     port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
     located = port._locate(row, "编辑")
     assert located.name == "编辑" and scrolls == [True]
+
+    # Transient occlusion while scroll settles should retry once cleanly.
+    hits = {"n": 0}
+
+    def flaky_hit(x, y):
+        hits["n"] += 1
+        return desktop._other_ctrl if hits["n"] == 1 else desktop._last_edit_ctrl
+
+    def live_nodes_flaky():
+        ns = build_nodes()
+        desktop.window = ns[0].control
+        desktop._other_ctrl = ns[2].control
+        desktop._last_edit_ctrl = ns[-2].control
+        desktop.sdk = SimpleNamespace(ControlFromPoint=flaky_hit)
+        return ns
+
+    desktop.nodes = live_nodes_flaky
+    located2 = port._locate(row, "编辑")
+    assert located2.name == "编辑" and hits["n"] == 2

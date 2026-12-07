@@ -417,6 +417,7 @@ class JinchengWindowsWritePort:
     def _locate(self, row, label):
         self._refresh_deadline()
         self.desktop._product_scroll(upward=True)
+        occluded = 0
         for _ in range(40):
             controls, tree = self._document()
             frame = controls[0]
@@ -438,8 +439,15 @@ class JinchengWindowsWritePort:
             top_safe = max(frame.rect[1] + 40, header_bottom + 20)
             bottom_safe = frame.rect[3] - 40
             if node and node.visible and top_safe <= node.center[1] < bottom_safe:
-                self._on_target(node)
-                return node
+                try:
+                    self._on_target(node)
+                    return node
+                except UiaExecutionError as exc:
+                    if str(exc) != "JINCHENG_CONTROL_OCCLUDED" or occluded >= 3:
+                        raise
+                    occluded += 1
+                    self.desktop.sleep(0.35)
+                    continue
             upward = node is not None and node.center[1] < top_safe
             mid = (top_safe + bottom_safe) / 2
             far = node is None or abs(node.center[1] - mid) > 450
@@ -458,7 +466,13 @@ class JinchengWindowsWritePort:
             (r for r in self._rows if identity_digest(r.identity) == identity), "PRODUCT_IDENTITY_UNPROVEN"
         )
         self._click(self._locate(row, "编辑"))
-        _, tree = self._document()
+        for attempt in range(10):
+            _, tree = self._document()
+            if any(n["name"] == "供货价(元)" for n in tree["nodes"]):
+                self._form = parse_edit_form(tree)
+                return tree
+            if attempt < 9:
+                self.desktop.sleep(0.3)
         self._form = parse_edit_form(tree)
         return tree
 

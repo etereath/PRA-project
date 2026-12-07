@@ -404,10 +404,16 @@ class LiveXunmengWritePort:
         if allowed is not None:
             permitted.update(_lineage(tree, allowed))
             permitted.update(_named(tree, "提示", "TextControl", tree.branch(allowed)))
+            permitted.update(
+                i
+                for i in tree.branch(allowed)
+                if tree.has_class(i, "fluent-modal") or tree.has_class(i, "fluent-modal__content")
+            )
             for drawer in (i for i in _lineage(tree, allowed) if tree.has_class(i, "u-drawer")):
                 permitted.update(j for j in tree.children[drawer] if tree.has_class(j, "u-mask"))
         classes = {"u-mask", "u-mask-show", "u-drawer", "u-mode-center-box", "u-modal", "u-popup",
-                   "weui-mask", "weui-dialog", "van-dialog", "dialog", "modal", "popup"}
+                   "weui-mask", "weui-dialog", "van-dialog", "dialog", "modal", "popup",
+                   "fluent-modal", "fluent-modal__content"}
         for i, n in enumerate(tree.nodes[1:], 1):
             if not n["visible"]:
                 continue
@@ -518,9 +524,61 @@ class LiveXunmengWritePort:
         self._overlays(tree)
         return True
 
+    @staticmethod
+    def _has_fluent_modal(tree):
+        return any(
+            n["visible"] and (tree.has_class(i, "fluent-modal") or tree.has_class(i, "fluent-modal__content"))
+            for i, n in enumerate(tree.nodes)
+        )
+
+    @staticmethod
+    def _fluent_modal_root(tree):
+        contents = [
+            i for i, n in enumerate(tree.nodes)
+            if n["visible"] and tree.has_class(i, "fluent-modal__content")
+        ]
+        if not contents:
+            contents = [
+                i for i, n in enumerate(tree.nodes)
+                if n["visible"] and tree.has_class(i, "fluent-modal")
+            ]
+        anchor = _one(contents, "XUNMENG_MODAL_UNCONFIRMED")
+        for candidate in _lineage(tree, anchor):
+            if tree.nodes[candidate]["control_type"] in {"WindowControl", "DocumentControl"}:
+                break
+            branch = [i for i in tree.branch(candidate) if tree.nodes[i]["visible"]]
+            if any(tree.has_class(i, "product-item") for i in branch):
+                break
+            labels = {
+                tree.nodes[i]["name"].strip()
+                for i in branch
+                if tree.nodes[i]["control_type"] in {"TextControl", "ButtonControl"}
+            }
+            if "取消" in labels and ({"确定", "确认"} & labels):
+                return candidate
+        raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+
+    def _closed_fluent_modal(self, tree):
+        if self._has_fluent_modal(tree):
+            self._overlays(tree, allowed=self._fluent_modal_root(tree))
+            return None
+        self._overlays(tree)
+        return True
+
     def reset_to_home(self):
         self._activate()
         tree = self._capture()
+        if self._has_fluent_modal(tree):
+            root = self._fluent_modal_root(tree)
+            self._overlays(tree, allowed=root)
+            cancel = _one(
+                (i for i in tree.branch(root) if tree.nodes[i]["visible"]
+                 and tree.nodes[i]["control_type"] in {"TextControl", "ButtonControl"}
+                 and tree.nodes[i]["name"].strip() == "取消"),
+                "XUNMENG_CLOSE_UNCONFIRMED",
+            )
+            self._click(tree, cancel)
+            tree = self._wait(self._closed_fluent_modal)
         if self._has_stock_box(tree):
             box = _stock_box(tree)
             self._overlays(tree, allowed=box)
@@ -953,11 +1011,28 @@ class LiveXunmengWritePort:
                 )
                 return "prompt", confirm_btn, f"{confirm_label}:{product.name}:{product.grade}:{product.inventory}:{shown_price}"
             raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+        if self._has_fluent_modal(tree):
+            root = self._fluent_modal_root(tree)
+            self._overlays(tree, allowed=root)
+            indices = [i for i in tree.branch(root) if tree.nodes[i]["visible"]]
+            buttons = [i for i in indices if tree.nodes[i]["control_type"] == "ButtonControl"
+                       and tree.nodes[i]["name"].strip() in {"确认", "确定"}]
+            button = _one(buttons or [i for i in indices if tree.nodes[i]["control_type"] == "TextControl"
+                                      and tree.nodes[i]["name"].strip() in {"确认", "确定"}], "XUNMENG_MODAL_UNCONFIRMED")
+            prompt = _one((s for s in tree.texts(indices) if s not in {"提示", "取消", "确认", "确定"}),
+                          "XUNMENG_MODAL_UNCONFIRMED")
+            subject = rf"(?:该商品|此商品|{re.escape(product.name)}(?:{re.escape(product.grade)}级)?(?:商品)?)"
+            if not re.fullmatch(rf"(?:您)?(?:确定|确认|是否)(?:要)?{action}{subject}?(?:吗)?[？?]?", prompt):
+                raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+            return "prompt", button, prompt
         page = self._list_page(tree)
         if page:
             rows = [r for r in page.rows if r.identity == product.identity]
-            if len(rows) == 1 and rows[0].unique and rows[0].status == ("online" if action == "上架" else "offline"):
+            target_status = "online" if action == "上架" else "offline"
+            if len(rows) == 1 and rows[0].unique and rows[0].status == target_status:
                 return "done", rows[0]
+            if not rows and page.completeness != "COMPLETE":
+                return "done", None
         return None
 
     def submit_once(self, confirmation):

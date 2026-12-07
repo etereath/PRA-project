@@ -865,3 +865,32 @@ def test_xunmeng_reveal_scrolls_past_floating_occlusion_and_fails_if_persistent(
         port._reveal(lambda t: 2)
     assert len(scrolls) == 4
 
+
+def test_xunmeng_fluent_modal_offline_confirm_and_cancel():
+    from app.adapters.uia_sales import WINDOWS
+    from app.adapters.xunmeng_uia_write import LiveXunmengWritePort, Tree
+
+    nodes = [
+        {"parent": None, "depth": 0, "name": WINDOWS["xunmeng"], "class_name": "", "control_type": "WindowControl",
+         "visible": True, "rect": [0, 0, 700, 1300], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+        {"parent": 0, "depth": 1, "name": "", "class_name": "fluent-modal", "control_type": "GroupControl",
+         "visible": True, "rect": [100, 500, 600, 800], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+        {"parent": 1, "depth": 2, "name": "", "class_name": "fluent-modal__content", "control_type": "GroupControl",
+         "visible": True, "rect": [120, 580, 580, 630], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+        {"parent": 2, "depth": 3, "name": "确定要下架吗？", "class_name": "", "control_type": "TextControl",
+         "visible": True, "rect": [200, 585, 450, 625], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+        {"parent": 1, "depth": 2, "name": "取消", "class_name": "", "control_type": "TextControl",
+         "visible": True, "rect": [180, 720, 260, 760], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+        {"parent": 1, "depth": 2, "name": "确定", "class_name": "", "control_type": "TextControl",
+         "visible": True, "rect": [420, 720, 500, 760], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+    ]
+    tree = Tree.supplier_window(nodes)
+    port = object.__new__(LiveXunmengWritePort)
+    with pytest.raises(UiaExecutionError, match="XUNMENG_UNEXPECTED_DIALOG"):
+        port._overlays(tree)
+    product = parse_all(complete_list()).rows[0]
+    kind, confirm_idx, prompt = port._listing_transition(tree, product, "下架")
+    assert kind == "prompt" and confirm_idx == 5 and prompt == "确定要下架吗？"
+    with pytest.raises(UiaExecutionError, match="XUNMENG_MODAL_UNCONFIRMED"):
+        port._listing_transition(tree, product, "上架")
+
