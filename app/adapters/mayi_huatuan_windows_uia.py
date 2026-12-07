@@ -49,7 +49,7 @@ from app.adapters.mayi_huatuan_uia import (
 )
 from app.services.current_sales_observation import CurrentTradeDaySalesCapture
 from app.adapters.uia_sales import ReadFailure
-from app.uia_process import DESKTOP_MUTEX, ChildJob, Mutex
+from app.uia_process import DESKTOP_MUTEX, ChildJob, Mutex, activate_window_foreground
 
 SAFE_FAILURE_CODES = frozenset(
     {
@@ -456,6 +456,9 @@ class WindowsOrderUiaPort:
         if self.sdk.GetForegroundWindow() != handle:
             self.desktop_check()
             self._window.SwitchToThisWindow(waitTime=0)
+        if self.sdk.GetForegroundWindow() != handle:
+            self.desktop_check()
+            activate_window_foreground(handle)
         for _ in range(10):
             self.desktop_check()
             if self.sdk.GetForegroundWindow() == handle:

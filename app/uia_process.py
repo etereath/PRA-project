@@ -282,3 +282,62 @@ def launch_shortcut(platform):
     if not shortcut.is_file():
         raise ReadFailure("DESKTOP_SHORTCUT_MISSING")
     os.startfile(str(shortcut))
+
+
+def activate_window_foreground(handle: int) -> bool:
+    """Bring a real Win32 window to foreground from a background Session-1 worker.
+
+    Windows 11 foreground-lock blocks bare SetForegroundWindow/SwitchToThisWindow
+    when another process owns the foreground window. Temporarily attaching thread
+    input to the foreground and target UI threads lets the worker bring the target
+    forward without synthesizing keyboard or mouse input. Callers MUST still verify
+    GetForegroundWindow() == handle and fail closed otherwise.
+    """
+    if sys.platform != "win32" or isinstance(handle, bool) or not isinstance(handle, int) or handle <= 0:
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.IsWindow.argtypes = [w.HWND]
+    user32.IsWindow.restype = w.BOOL
+    if not user32.IsWindow(handle):
+        return False
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = w.HWND
+    user32.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+    user32.GetWindowThreadProcessId.restype = w.DWORD
+    user32.IsIconic.argtypes = [w.HWND]
+    user32.IsIconic.restype = w.BOOL
+    user32.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = w.BOOL
+    user32.AttachThreadInput.argtypes = [w.DWORD, w.DWORD, w.BOOL]
+    user32.AttachThreadInput.restype = w.BOOL
+    user32.BringWindowToTop.argtypes = [w.HWND]
+    user32.BringWindowToTop.restype = w.BOOL
+    user32.SetForegroundWindow.argtypes = [w.HWND]
+    user32.SetForegroundWindow.restype = w.BOOL
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = w.DWORD
+
+    foreground = int(user32.GetForegroundWindow() or 0)
+    if foreground == handle:
+        return True
+    current_tid = int(kernel32.GetCurrentThreadId())
+    foreground_tid = int(user32.GetWindowThreadProcessId(foreground, None)) if foreground else 0
+    target_tid = int(user32.GetWindowThreadProcessId(handle, None))
+    if not target_tid:
+        return False
+    attached_fg = False
+    attached_target = False
+    try:
+        if foreground_tid and foreground_tid != current_tid:
+            attached_fg = bool(user32.AttachThreadInput(current_tid, foreground_tid, True))
+        if target_tid != current_tid and target_tid != foreground_tid:
+            attached_target = bool(user32.AttachThreadInput(current_tid, target_tid, True))
+        user32.ShowWindow(handle, 9 if user32.IsIconic(handle) else 5)
+        user32.BringWindowToTop(handle)
+        return bool(user32.SetForegroundWindow(handle))
+    finally:
+        if attached_target:
+            user32.AttachThreadInput(current_tid, target_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(current_tid, foreground_tid, False)
