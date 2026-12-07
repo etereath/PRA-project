@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 
 from app.adapters.uia_sales import JINCHENG_EMPTY_LABELS, RANGES, ReadFailure, _common
+from app.uia_process import activate_window_foreground
 
 
 def require_interactive_desktop():
@@ -111,11 +112,16 @@ class ReadOnlyDesktop:
 
     def activate_once(self):
         self.nodes()
+        handle = self.window.NativeWindowHandle
         self.window.SetActive(waitTime=0.1)
-        if self.sdk.GetForegroundWindow() != self.window.NativeWindowHandle:
+        if self.sdk.GetForegroundWindow() != handle:
             self.window.SetFocus()
             self.sleep(0.1)
-        if self.sdk.GetForegroundWindow() != self.window.NativeWindowHandle:
+        if self.sdk.GetForegroundWindow() != handle:
+            self.desktop_check()
+            activate_window_foreground(handle)
+            self.sleep(0.1)
+        if self.sdk.GetForegroundWindow() != handle:
             raise ReadFailure("ACTIVATION_FAILED", stop_round=True)
         self.activated = True
         self.foreground()

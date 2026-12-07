@@ -533,6 +533,85 @@ def test_scheduler_window_switch_requires_observed_foreground(monkeypatch, avail
     assert sdk.actions == ["activate", "switch"]
 
 
+def test_activate_uses_win32_foreground_fallback_and_still_verifies_foreground(monkeypatch):
+    import app.adapters.mayi_huatuan_windows_uia as mod
+
+    sdk = Desktop()
+    foreground = 202
+    fallback_handles = []
+
+    def switch(window, **kwargs):
+        sdk.actions.append("switch")
+
+    def fake_fallback(handle):
+        nonlocal foreground
+        fallback_handles.append(handle)
+        foreground = handle
+        return True
+
+    monkeypatch.setattr(Control, "SwitchToThisWindow", switch, raising=False)
+    monkeypatch.setattr(sdk, "GetForegroundWindow", lambda: foreground)
+    monkeypatch.setattr(mod, "activate_window_foreground", fake_fallback)
+    port = WindowsOrderUiaPort(sdk, desktop_check=lambda: None, sleeper=lambda _: None)
+    port._activate()
+    assert sdk.actions == ["activate", "switch"]
+    assert fallback_handles == [101]
+
+
+@pytest.mark.parametrize("iconic,expected_show", [(False, 5), (True, 9)])
+def test_activate_window_foreground_attaches_and_always_detaches_threads(
+    monkeypatch, iconic, expected_show
+):
+    import app.uia_process as proc_mod
+
+    events = []
+
+    class FakeFn:
+        def __init__(self, impl):
+            self.impl = impl
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self.impl(*args)
+
+    class FakeUser32:
+        IsWindow = FakeFn(lambda hwnd: hwnd == 9001)
+        GetForegroundWindow = FakeFn(lambda: 4001)
+        GetWindowThreadProcessId = FakeFn(lambda hwnd, _pid: 41 if hwnd == 4001 else 91)
+        IsIconic = FakeFn(lambda _hwnd: iconic)
+        ShowWindow = FakeFn(lambda hwnd, cmd: events.append(("show", hwnd, cmd)) or True)
+        AttachThreadInput = FakeFn(
+            lambda cur, other, attach: events.append(("attach", cur, other, attach)) or True
+        )
+        BringWindowToTop = FakeFn(lambda hwnd: events.append(("top", hwnd)) or True)
+        SetForegroundWindow = FakeFn(lambda hwnd: events.append(("fg", hwnd)) or True)
+
+    class FakeKernel32:
+        GetCurrentThreadId = FakeFn(lambda: 11)
+
+    monkeypatch.setattr(proc_mod.sys, "platform", "win32")
+    monkeypatch.setattr(
+        proc_mod.ctypes,
+        "WinDLL",
+        lambda name, **_kw: FakeUser32() if name == "user32" else FakeKernel32(),
+        raising=False,
+    )
+    assert proc_mod.activate_window_foreground(9001) is True
+    assert events == [
+        ("attach", 11, 41, True),
+        ("attach", 11, 91, True),
+        ("show", 9001, expected_show),
+        ("top", 9001),
+        ("fg", 9001),
+        ("attach", 11, 91, False),
+        ("attach", 11, 41, False),
+    ]
+    assert proc_mod.activate_window_foreground(101) is False
+    assert proc_mod.activate_window_foreground(0) is False
+    assert proc_mod.activate_window_foreground(True) is False
+
+
 def test_focus_changed_before_input_stops_without_clicking_another_app():
     sdk = Desktop()
     sdk.GetForegroundWindow = lambda: 0

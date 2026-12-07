@@ -306,3 +306,44 @@ def test_active_document_excludes_hidden_templates_and_previous_pages():
         node(2, "current"),
     ]
     assert [n.name for n in ReadOnlyDesktop.active(nodes)] == ["current"]
+
+
+@pytest.mark.parametrize("switched", [True, False])
+def test_readonly_desktop_activate_once_uses_foreground_fallback_and_fails_closed(
+    monkeypatch, switched
+):
+    import app.adapters.windows_uia_readonly as ro_mod
+
+    foreground = 200
+    calls = []
+
+    class FakeWindow:
+        NativeWindowHandle = 300
+
+        def SetActive(self, waitTime=0.1):
+            calls.append("SetActive")
+
+        def SetFocus(self):
+            calls.append("SetFocus")
+
+    def fake_fallback(handle):
+        nonlocal foreground
+        calls.append(("fallback", handle))
+        if switched:
+            foreground = handle
+        return switched
+
+    sdk = SimpleNamespace(GetForegroundWindow=lambda: foreground)
+    port = ReadOnlyDesktop(sdk, "synthetic", desktop_check=lambda: None, sleeper=lambda _: None)
+    port.window = FakeWindow()
+    port.nodes = lambda: []
+    monkeypatch.setattr(ro_mod, "activate_window_foreground", fake_fallback)
+
+    if switched:
+        port.activate_once()
+        assert port.activated is True
+    else:
+        with pytest.raises(ReadFailure) as caught:
+            port.activate_once()
+        assert caught.value.code == "ACTIVATION_FAILED" and caught.value.stop_round
+    assert calls == ["SetActive", "SetFocus", ("fallback", 300)]
