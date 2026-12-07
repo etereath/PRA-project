@@ -320,6 +320,30 @@ def test_live_listing_prompt_rejects_wrong_product_and_unmodeled_prompt():
     assert port.desktop.writes == []
 
 
+def test_live_online_center_box_confirms_exact_product_and_rejects_drift():
+    raw = complete_list()
+    product = parse_all(raw).rows[0]
+    port = fixture_port(raw)
+    drawer = len(raw)
+    raw.append(dict(parent=16, name="", control_type="GroupControl", visible=True, class_name="u-drawer", rect=[0, 0, 500, 900]))
+    box = len(raw)
+    raw.append(dict(parent=drawer, name="", control_type="GroupControl", visible=True, class_name="u-mode-center-box", rect=[40, 200, 460, 600]))
+    entries = [
+        ("确认上架", [80, 220, 200, 260]), ("请核对商品信息", [80, 270, 240, 300]),
+        (product.name, [90, 320, 150, 355]), (f"{product.grade}级", [160, 320, 200, 355]),
+        ("库存", [90, 370, 140, 400]), (str(product.inventory), [90, 410, 130, 445]), (" 扎", [130, 415, 160, 445]),
+        ("售价", [250, 370, 300, 400]), (f"￥{product.price}", [250, 410, 340, 445]), ("/扎", [340, 415, 370, 445]),
+        ("取消", [110, 520, 170, 555]), ("确认上架", [290, 520, 390, 555]),
+    ]
+    for text, rect in entries:
+        raw.append(dict(parent=box, name=text, control_type="TextControl", visible=True, class_name="", rect=rect))
+    kind, btn, _ = port._listing_transition(Tree(raw), product, "上架")
+    assert kind == "prompt" and btn == len(raw) - 1
+    raw[-4]["name"] = "￥99.0"
+    with pytest.raises(UiaExecutionError, match="XUNMENG_MODAL_UNCONFIRMED"):
+        port._listing_transition(Tree(raw), product, "上架")
+
+
 def test_live_port_requires_windows(monkeypatch, tmp_path):
     monkeypatch.setattr("app.adapters.xunmeng_uia_write.os", SimpleNamespace(name="posix"))
     with pytest.raises(UiaExecutionError, match="XUNMENG_WINDOWS_REQUIRED"):

@@ -843,3 +843,40 @@ def test_jincheng_set_online_handles_price_diff_before_card_confirmation(tmp_pat
         card_confirmation=(row, "上架"), price_diff_action="确认无误"
     )
     assert clicks == ["确认无误", "确定"]
+
+
+def test_jincheng_leave_edit_dismisses_quick_price_popup(tmp_path):
+    nodes = []
+    clicks = []
+    open_flag = {"open": True}
+
+    def add(parent, name, kind, rect):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName="",
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+            Click=lambda name=name, **kw: (clicks.append(name), open_flag.update(open=False)),
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    frame = add(root, "Page-Frame", "DocumentControl", full)
+    add(frame, "输入新单价：", "TextControl", (40, 200, 180, 230))
+    add(frame, "\uf056", "TextControl", (340, 120, 370, 150))
+
+    desktop = SimpleNamespace(
+        window=root.control,
+        nodes=lambda: nodes if open_flag["open"] else nodes[:2],
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: frame.control),
+    )
+    JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")._leave_edit()
+    assert clicks == ["\uf056"]

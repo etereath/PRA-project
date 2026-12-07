@@ -509,6 +509,15 @@ class LiveXunmengWritePort:
         self._click(tree, back)
         return self._wait(self._list_page)
 
+    def _closed_any_box(self, tree):
+        if self._has_box(tree):
+            box = _one((i for i, n in enumerate(tree.nodes)
+                        if n["visible"] and tree.has_class(i, "u-mode-center-box")), "XUNMENG_CLOSE_UNCONFIRMED")
+            self._overlays(tree, allowed=box)
+            return None
+        self._overlays(tree)
+        return True
+
     def reset_to_home(self):
         self._activate()
         tree = self._capture()
@@ -519,12 +528,17 @@ class LiveXunmengWritePort:
             self._click(tree, cancel)
             tree = self._wait(self._closed_stock)
         if self._has_box(tree):
-            box = _price_box(tree)
+            box = _one((i for i, n in enumerate(tree.nodes)
+                        if n["visible"] and tree.has_class(i, "u-mode-center-box")), "XUNMENG_CLOSE_UNCONFIRMED")
             self._overlays(tree, allowed=box)
-            close = _one((i for i in tree.branch(box) if tree.has_class(i, "u-close") and tree.nodes[i]["visible"]),
-                         "XUNMENG_CLOSE_UNCONFIRMED")
-            self._click(tree, close)
-            tree = self._wait(self._closed_price)
+            branch = list(tree.branch(box))
+            closes = [i for i in branch if tree.has_class(i, "u-close") and tree.nodes[i]["visible"]]
+            if not closes:
+                closes = [i for i in branch if tree.nodes[i]["visible"]
+                          and tree.nodes[i]["control_type"] in {"TextControl", "ButtonControl"}
+                          and tree.nodes[i]["name"].strip() == "取消"]
+            self._click(tree, _one(closes, "XUNMENG_CLOSE_UNCONFIRMED"))
+            tree = self._wait(self._closed_any_box)
         self._overlays(tree)
         if self._editing(tree):
             tree = self._leave_edit(tree)
@@ -904,6 +918,32 @@ class LiveXunmengWritePort:
             if not re.fullmatch(rf"(?:您)?(?:确定|确认|是否)(?:要)?{action}{subject}?(?:吗)?[？?]?", prompt):
                 raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
             return "prompt", button, prompt
+        if self._has_box(tree):
+            box = _one((i for i, n in enumerate(tree.nodes)
+                        if n["visible"] and tree.has_class(i, "u-mode-center-box")), "XUNMENG_MODAL_UNCONFIRMED")
+            self._overlays(tree, allowed=box)
+            indices = [i for i in tree.branch(box) if tree.nodes[i]["visible"]]
+            texts = tree.texts(indices)
+            confirm_label = f"确认{action}"
+            if (action == "上架" and len(texts) == 12
+                    and texts[:6] == [confirm_label, "请核对商品信息", product.name, f"{product.grade}级", "库存", str(product.inventory)]
+                    and texts[6:8] == ["扎", "售价"]
+                    and texts[9:] == ["/扎", "取消", confirm_label]):
+                try:
+                    shown_price = Decimal(texts[8].lstrip("￥¥"))
+                except InvalidOperation:
+                    raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED") from None
+                if shown_price != product.price:
+                    raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
+                cancel_idx = _one(_named(tree, "取消", "TextControl", indices), "XUNMENG_MODAL_UNCONFIRMED")
+                cancel_y = (tree.nodes[cancel_idx]["rect"][1] + tree.nodes[cancel_idx]["rect"][3]) / 2
+                confirm_btn = _one(
+                    (i for i in _named(tree, confirm_label, "TextControl", indices)
+                     if tree.nodes[i]["rect"][1] <= cancel_y <= tree.nodes[i]["rect"][3]),
+                    "XUNMENG_MODAL_UNCONFIRMED",
+                )
+                return "prompt", confirm_btn, f"{confirm_label}:{product.name}:{product.grade}:{product.inventory}:{shown_price}"
+            raise UiaExecutionError("XUNMENG_MODAL_UNCONFIRMED")
         page = self._list_page(tree)
         if page:
             rows = [r for r in page.rows if r.identity == product.identity]

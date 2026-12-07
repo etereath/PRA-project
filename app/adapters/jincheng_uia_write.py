@@ -368,6 +368,20 @@ class JinchengWindowsWritePort:
     def _leave_edit(self):
         controls, tree = self._document(price_diff_action="重新修改")
         nodes = tree["nodes"]
+        # Clicking '重新修改' on 商品管理's DifferencePop can open the card quick-price
+        # popup ('输入新单价：'); dismiss it cleanly via its close icon without saving.
+        if any(n["name"] == "输入新单价：" and controls[i].visible for i, n in enumerate(nodes)):
+            close_btn = _one(
+                (
+                    i
+                    for i, n in enumerate(nodes)
+                    if n["name"] == "\uf056" and n["control_type"] == "TextControl" and controls[i].visible
+                ),
+                "EDIT_BACK_UNCONFIRMED",
+            )
+            self._click(controls[close_btn])
+            controls, tree = self._document()
+            nodes = tree["nodes"]
         if any(n["name"] == "供货价(元)" for n in nodes):
             form = parse_edit_form(tree)
             footer = nodes[form.confirm_node]["parent"]
