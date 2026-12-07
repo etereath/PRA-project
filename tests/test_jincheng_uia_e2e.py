@@ -791,3 +791,55 @@ def test_jincheng_desktop_preserves_seconds_and_ignores_mask_close(tmp_path):
     flaky_desktop = SimpleNamespace(**{**mock_desktop.__dict__, "nodes": flaky_nodes})
     JinchengWindowsWritePort(flaky_desktop, tmp_path / "isolated.sqlite3")._document()
     assert calls["n"] == 2
+
+
+def test_jincheng_set_online_handles_price_diff_before_card_confirmation(tmp_path):
+    row = cards()[0]
+    nodes = []
+    clicks = []
+    stage = {"s": 0}
+
+    def add(parent, name, kind, rect, *, cls=""):
+        idx = len(nodes)
+        handle = SimpleNamespace(
+            ClassName=cls,
+            Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+            GetParentControl=lambda parent=parent: parent.control if parent else None,
+            IsEnabled=True,
+            IsPassword=False,
+            Click=lambda name=name, **kw: (clicks.append(name), stage.update(s=stage["s"] + 1)),
+        )
+        node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, True)
+        nodes.append(node)
+        return node
+
+    full = (0, 0, 400, 600)
+    root = add(None, "锦成入驻商家", "WindowControl", full)
+    frame = add(root, "Page-Frame", "DocumentControl", full)
+    diff = add(frame, "", "GroupControl", full, cls="mask mask-open")
+    add(diff, "温馨提示", "TextControl", (100, 200, 300, 230))
+    add(diff, "您设置的售价与市场均价差异大，请确认无误后再上架！", "TextControl", (80, 240, 320, 290))
+    add(diff, "确认无误", "TextControl", (100, 320, 180, 350))
+    add(diff, "重新修改", "TextControl", (220, 320, 300, 350))
+    confirm = add(frame, "", "GroupControl", full, cls="mask mask-close")
+    add(confirm, f"您确定要上架{row.name}{row.grade.removesuffix('级')}级商品吗？", "TextControl", (80, 240, 320, 290))
+    add(confirm, "取消", "TextControl", (100, 320, 180, 350))
+    add(confirm, "确定", "TextControl", (220, 320, 300, 350))
+
+    def live_nodes():
+        diff.control.ClassName = "mask mask-open" if stage["s"] == 0 else "mask mask-close"
+        confirm.control.ClassName = "mask mask-open" if stage["s"] == 1 else "mask mask-close"
+        return nodes
+
+    desktop = SimpleNamespace(
+        window=root.control,
+        nodes=live_nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        sdk=SimpleNamespace(ControlFromPoint=lambda x, y: frame.control),
+    )
+    JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")._document(
+        card_confirmation=(row, "上架"), price_diff_action="确认无误"
+    )
+    assert clicks == ["确认无误", "确定"]

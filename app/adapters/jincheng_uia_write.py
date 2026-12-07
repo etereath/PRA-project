@@ -255,11 +255,14 @@ class JinchengWindowsWritePort:
             hit = hit.GetParentControl()
         raise UiaExecutionError("JINCHENG_ACTIVE_FRAME_UNCONFIRMED")
 
-    def _wait_overlay_closed(self, *, price_diff_action=None):
+    def _wait_overlay_closed(self, *, card_confirmation=None, price_diff_action=None):
         transient = {"JINCHENG_MODAL_PRESENT", "JINCHENG_ACTIVE_FRAME_UNCONFIRMED"}
         for attempt in range(8):
             try:
-                return self._document(price_diff_action=price_diff_action)
+                return self._document(
+                    card_confirmation=card_confirmation,
+                    price_diff_action=price_diff_action,
+                )
             except UiaExecutionError as exc:
                 if str(exc) not in transient or attempt == 7:
                     raise
@@ -326,7 +329,9 @@ class JinchengWindowsWritePort:
                     _one((n for n in modal if n.name == price_diff_action), "JINCHENG_MODAL_UNCONFIRMED")
                 )
                 self._price_diff_clicked = True
-                return self._wait_overlay_closed()
+                if card_confirmation is not None:
+                    self.desktop.sleep(0.35)
+                return self._wait_overlay_closed(card_confirmation=card_confirmation)
             if card_confirmation is not None:
                 row, action = card_confirmation
                 prompt = f"您确定要{action}{row.name}{row.grade.removesuffix('级')}级商品吗？"
@@ -489,7 +494,10 @@ class JinchengWindowsWritePort:
             self.desktop._product_page()
             controls, tree = self._document()
             self._click(controls[_card_button(tree["nodes"], row, label)])
-            self._document(card_confirmation=(row, label))
+            self._document(
+                card_confirmation=(row, label),
+                price_diff_action="确认无误" if label == "上架" else None,
+            )
             if label == "上架":
                 self.desktop.sleep(0.4)
                 self._document(price_diff_action="确认无误")
