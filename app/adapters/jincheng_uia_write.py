@@ -425,13 +425,24 @@ class JinchengWindowsWritePort:
                 raise UiaExecutionError("CARD_ACTION_UNCONFIRMED")
             index = _card_button(tree["nodes"], row, label, loading=True)
             node = controls[index] if index is not None else None
-            top_safe = frame.rect[1] + 40
+            header_bottom = max(
+                (
+                    controls[i].rect[3]
+                    for i, n in enumerate(tree["nodes"])
+                    if n["control_type"] == "TextControl"
+                    and n["name"] == "全部下架"
+                    and controls[i].visible
+                ),
+                default=frame.rect[1],
+            )
+            top_safe = max(frame.rect[1] + 40, header_bottom + 20)
             bottom_safe = frame.rect[3] - 40
             if node and node.visible and top_safe <= node.center[1] < bottom_safe:
                 self._on_target(node)
                 return node
             upward = node is not None and node.center[1] < top_safe
-            far = node is None or abs(node.center[1] - frame.center[1]) > 450
+            mid = (top_safe + bottom_safe) / 2
+            far = node is None or abs(node.center[1] - mid) > 450
             left, top, right, bottom = frame.rect
             self.desktop.scroll_read_only(
                 (left + right) / 2,

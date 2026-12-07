@@ -880,3 +880,76 @@ def test_jincheng_leave_edit_dismisses_quick_price_popup(tmp_path):
     )
     JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")._leave_edit()
     assert clicks == ["\uf056"]
+
+
+def test_jincheng_locate_scrolls_up_when_card_hidden_under_sticky_header(tmp_path):
+    row = replace(cards()[0], listing_state="ONLINE", sold_out_badge=False, available_bunches=1)
+    scrolls = []
+    state = {"y": 113, "visible": False}
+
+    def build_nodes():
+        nodes = []
+
+        def add(parent, name, kind, rect, visible=True):
+            idx = len(nodes)
+            handle = SimpleNamespace(
+                ClassName="",
+                Element=SimpleNamespace(GetRuntimeId=lambda idx=idx: [idx]),
+                GetParentControl=lambda parent=parent: parent.control if parent else None,
+                IsEnabled=True,
+                IsPassword=False,
+            )
+            node = Node(handle, parent.depth + 1 if parent else 0, name, kind, rect, visible)
+            nodes.append(node)
+            return node
+
+        root = add(None, "锦成入驻商家", "WindowControl", (0, 33, 700, 1259))
+        frame = add(root, "Page-Frame", "DocumentControl", (0, 33, 700, 1259))
+        add(frame, "商品管理", "TextControl", (20, 84, 140, 124))
+        add(frame, "全部(1)", "TextControl", (20, 295, 120, 328))
+        add(frame, "全部下架", "TextControl", (580, 360, 675, 391))
+        y = state["y"]
+        vis = state["visible"]
+        for name in (
+            "出售中",
+            f"{row.name}｜",
+            f"【{row.grade}级】",
+            row.specification,
+            "¥",
+            str(int(row.display_price)),
+            ".00",
+            "1",
+            "库存",
+            "编辑",
+            "下架",
+        ):
+            add(frame, name, "TextControl", (500, y - 14, 560, y + 14), visible=vis)
+        return nodes
+
+    def scroll_read_only(x, y, *, upward=False, notches=5):
+        scrolls.append(upward)
+        if upward:
+            state["y"] = 600
+            state["visible"] = True
+
+    desktop = SimpleNamespace(
+        window=None,
+        nodes=build_nodes,
+        document=ReadOnlyDesktop.document,
+        foreground=lambda: None,
+        sleep=lambda _: None,
+        _product_scroll=lambda *, upward=False: None,
+        scroll_read_only=scroll_read_only,
+        sdk=None,
+    )
+
+    def live_nodes():
+        ns = build_nodes()
+        desktop.window = ns[0].control
+        desktop.sdk = SimpleNamespace(ControlFromPoint=lambda x, y, n=ns[-2]: n.control)
+        return ns
+
+    desktop.nodes = live_nodes
+    port = JinchengWindowsWritePort(desktop, tmp_path / "isolated.sqlite3")
+    located = port._locate(row, "编辑")
+    assert located.name == "编辑" and scrolls == [True]

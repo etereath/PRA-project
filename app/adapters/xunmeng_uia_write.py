@@ -627,14 +627,23 @@ class LiveXunmengWritePort:
 
     def _reveal(self, locate, *, bottom=80):
         margins = (120, bottom)
+        occluded = 0
         for _ in range(60):
             tree = self._clean()
             index = locate(tree)
             _, top, _, end = self._bounds(tree, index, margins)
             y = self._live[index].center[1]
             if tree.nodes[index]["visible"] and top <= y <= end:
-                self._guard_click(tree, index, margins)
-                return tree, index
+                try:
+                    self._guard_click(tree, index, margins)
+                    return tree, index
+                except UiaExecutionError as exc:
+                    if str(exc) != "XUNMENG_TARGET_OCCLUDED" or occluded >= 4:
+                        raise
+                    occluded += 1
+                    self.desktop.sleep(0.25)
+                    self._scroll(tree, y < (top + end) / 2, notches=3)
+                    continue
             self._scroll(tree, y < top)
         raise UiaExecutionError("XUNMENG_TARGET_UNAVAILABLE")
 

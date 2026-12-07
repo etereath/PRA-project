@@ -815,3 +815,53 @@ def test_full_scan_does_not_project_expired_as_offline(runtime, tmp_path):
     assert result.item_count == len(unmapped_capture.rows) - 1
     finish(runtime, full_run)
 
+
+def test_xunmeng_reveal_scrolls_past_floating_occlusion_and_fails_if_persistent(tmp_path):
+    from app.adapters.uia_sales import WINDOWS
+    from app.adapters.xunmeng_uia_write import LiveXunmengWritePort, Tree
+
+    port = object.__new__(LiveXunmengWritePort)
+    scrolls = []
+    sleeps = []
+    state = {"y": 1080, "always_occluded": False}
+
+    def clean():
+        y = state["y"]
+        nodes = [
+            {"parent": None, "depth": 0, "name": WINDOWS["xunmeng"], "class_name": "", "control_type": "WindowControl",
+             "visible": True, "rect": [0, 0, 700, 1300], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+            {"parent": 0, "depth": 1, "name": "", "class_name": "wx-scroll-view", "control_type": "GroupControl",
+             "visible": True, "rect": [0, 300, 700, 1220], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+            {"parent": 1, "depth": 2, "name": "下架", "class_name": "u-btn", "control_type": "ButtonControl",
+             "visible": True, "rect": [500, y - 20, 600, y + 20], "is_enabled": True, "value": None, "toggle_state": None, "runtime_id": None},
+        ]
+        port._live = [
+            SimpleNamespace(center=(350, 650)),
+            SimpleNamespace(center=(350, 760)),
+            SimpleNamespace(center=(550, y)),
+        ]
+        return Tree.supplier_window(nodes)
+
+    def guard_click(tree, index, margins=(8, 8)):
+        if state["always_occluded"] or state["y"] >= 950:
+            raise UiaExecutionError("XUNMENG_TARGET_OCCLUDED")
+
+    def scroll(tree, upward, notches=3):
+        scrolls.append((upward, notches))
+        if not upward:
+            state["y"] -= 250
+
+    port.desktop = SimpleNamespace(sleep=sleeps.append)
+    port._clean = clean
+    port._guard_click = guard_click
+    port._scroll = scroll
+
+    _, idx = port._reveal(lambda t: 2)
+    assert idx == 2 and scrolls == [(False, 3)] and len(sleeps) == 1
+
+    state["always_occluded"] = True
+    scrolls.clear()
+    with pytest.raises(UiaExecutionError, match="XUNMENG_TARGET_OCCLUDED"):
+        port._reveal(lambda t: 2)
+    assert len(scrolls) == 4
+
