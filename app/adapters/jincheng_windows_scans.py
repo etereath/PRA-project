@@ -391,6 +391,7 @@ class JinchengDesktop(ReadOnlyDesktop):
         return frame, document
 
     def open_all_products(self):
+        self._last_product_frame_rect = None
         self._navigate("商品管理")
         self.wait_read(lambda: self._product_page(require_all=False))
         self._navigate("全部")
@@ -420,7 +421,7 @@ class JinchengDesktop(ReadOnlyDesktop):
             (left + right) / 2,
             top + 0.65 * (bottom - top),
             upward=upward,
-            notches=48 if upward else 10,
+            notches=48 if upward else 6,
         )
 
     def scroll_products(self):
