@@ -5,6 +5,7 @@ PRA 是约 10 人规模家庭农场（实际管理者不超过 3 人）内部使
 ---
 
 ## 1. 会话入口与按需阅读
+跨项目边界、契约和统一工程规范见 [farm-hub](D:/Farm_Assistant/farm-hub/README.md)，开发与清理前核对 [06_ENGINEERING_RULES.md](D:/Farm_Assistant/farm-hub/06_ENGINEERING_RULES.md)。
 
 1. 新会话先读取本文件、[Owner Product Boundary](docs/owner_product_boundary.md)、[当前状态](docs/project_current_status.md) 以及用户指定的目标文件或任务，确认本轮交付目标与验证边界。
 2. 核验当前 branch / worktree 与已有改动，保留有效工作；同一会话内未发生变化的规则与源码不重复读取，也不把长文档全文回显到终端输出。
