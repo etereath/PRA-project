@@ -18,7 +18,7 @@ from app.services.product_mapping import normalize_mapping_text
 
 
 PLATFORMS = (MAYI_HUATUAN_PLATFORM, "锦成", "寻梦")
-INVENTORY_SCOPE_NOTE = "实物库存余额仅扣减蚂蚁花团日结，不含锦成/寻梦销量"
+INVENTORY_SCOPE_NOTE = "实物库存余额仅扣减蚂蚁花团日结，不含锦成/寻梦销量。账面 0 不代表停用库存管理，也不能证明现场无货。"
 LOGGER = logging.getLogger(__name__)
 
 

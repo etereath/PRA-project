@@ -7,6 +7,7 @@ The combined current-sales host owns progress and repairs notification handoffs.
 from __future__ import annotations
 
 from contextlib import closing, nullcontext
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import hashlib
@@ -25,7 +26,10 @@ from app.repositories.automation_repository import (
 )
 from app.repositories.operational_summary_repository import OperationalSummaryRepository
 from app.services.automation import CHILD_ONLY, FULL_MARKET_SCAN, MANUAL_ONLY, ORDER_SCAN
-from app.services.authoritative_inventory import InventorySalesApplicationService
+from app.services.authoritative_inventory import (
+    InventoryAuthorityError, InventoryConflictError, InventoryInsufficientError, InventorySalesApplicationService,
+)
+from app.services.trading_status import TradingStatus, trading_status
 from app.services.notification_outbox import NotificationOutboxService
 from app.services.operational_time import F3_TIME_POLICY_VERSION, OperationalTimeService
 from app.services.order_observation import (
@@ -63,6 +67,27 @@ def closing_jobs():
         AutomationJob(CLOSING_JOB_ID, FULL_MARKET_SCAN, "19:00 历史日结", True, MANUAL_ONLY, "-", 55, config),
         AutomationJob(CLOSING_ORDER_JOB_ID, ORDER_SCAN, "历史日结订单采集", False, CHILD_ONLY, "-", 55, config),
     )
+
+
+@dataclass(frozen=True)
+class ClosingResult:
+    target_trade_date: date
+    parent_status: str
+    child_status: str | None
+    read_result: str | None
+    inventory_result: str
+    locked: bool
+    batch_id: str | None = None
+
+    @property
+    def summary(self):
+        label = {
+            None: "处理中", "skipped": "计划跳过", "read_failed": "读取失败或来源不完整",
+            "zero_orders_complete": "完整读取零成交", "orders_found": "读取到订单",
+        }[self.read_result]
+        lock = "已锁定" if self.locked else "未锁定"
+        return (f"父调度 {self.parent_status} · 子任务 {self.child_status or '未派发'} · {label}"
+                f" · 库存 {self.inventory_result} · 日结{lock}")
 
 
 class DailyClosingService:
@@ -143,14 +168,24 @@ class DailyClosingService:
         # Replays retain the first request's timestamp and payload.
         for run, existing in self.requests():
             if run.logical_run_key == identity:
-                if existing != payload:
+                if {k: v for k, v in existing.items()
+                        if mode != "AUTO" or k not in ("trading_status", "error_code")} != payload:
                     raise ValueError("相同提交编号已用于不同日结维护内容。")
                 return run
         scheduled = self.due_at(target, now=now) if mode == "AUTO" else now
+        initial_status = AutomationRunStatus.SCHEDULED
+        if mode == "AUTO":
+            status = trading_status(MAYI_HUATUAN_PLATFORM, target)
+            payload["trading_status"] = status.value
+            # Preserve an existing handoff/retry. A new closed day gets a terminal
+            # scheduling receipt only, never an empty order batch or a closing lock.
+            if attempt == 1 and status == TradingStatus.CONFIRMED_CLOSED:
+                initial_status = AutomationRunStatus.SKIPPED
+                payload["error_code"] = "CONFIRMED_CLOSED"
         try:
             run, _ = self.automation.ensure_run(
                 job=self.automation.get_job(CLOSING_JOB_ID), scheduled_for=scheduled,
-                time_context=self.time_service().classify(scheduled), initial_status=AutomationRunStatus.SCHEDULED,
+                time_context=self.time_service().classify(scheduled), initial_status=initial_status,
                 now=now, logical_run_key=identity, event_type=REQUEST, event_payload=payload,
                 before_create=(
                     lambda connection: self._validate_maintenance_handoff(connection, target, expected)
@@ -239,7 +274,7 @@ class DailyClosingService:
                 continue
             # Terminal parent without a child, incomplete source, timeout or interruption is failure.
             second = payload["mode"] == "MAINTENANCE" or payload["attempt"] == 2
-            if work.error_code == "CLOSING_ALREADY_LOCKED":
+            if work.error_code in {"CLOSING_ALREADY_LOCKED", "CONFIRMED_CLOSED"}:
                 continue
             if second and history and (payload["mode"] == "AUTO" or history[0]["observation_batch_id"] != payload["expected_source"]):
                 continue
@@ -257,10 +292,13 @@ class DailyClosingService:
         target = date.fromisoformat(payload["target_trade_date"])
         outbox = NotificationOutboxService(self.runtime, clock=lambda: now)
         if not second:
+            stage = "已读取订单，库存记账未完成" if self._work(parent).error_code in {
+                "CLOSING_INVENTORY_INSUFFICIENT", "CLOSING_INVENTORY_BLOCKED"
+            } else "首次采集未完成"
             outbox.enqueue(notification_type=REVIEW_TYPE, notification_key="closing-failure:" + parent.run_id,
                 recipient_type="operator", recipient_ref="configured-operator", channel=channel,
                 payload={"platform_name": MAYI_HUATUAN_PLATFORM, "trade_date": target.isoformat(),
-                         "message": f"{target} 历史日结首次采集未完成，自动重试上限为一次；请在历史日结页查看最新处理进度。新日销量独立评估。"})
+                         "message": f"{target} 历史日结{stage}，自动重试上限为一次；请在历史日结页查看最新处理进度。新日销量独立评估。"})
             return
         review_id = "CLOSING-REVIEW-" + hashlib.sha256(parent.run_id.encode("utf-8")).hexdigest()[:24]
         if self.runtime.get_review_task(review_id) is not None:
@@ -285,6 +323,19 @@ class DailyClosingService:
             if payload["mode"] == "AUTO" and self.history(target):
                 return AutomationRunOutcome(AutomationRunStatus.SKIPPED, error_code="CLOSING_ALREADY_LOCKED")
             return FullMarketScanOrderDispatchHandler(child_job_id=CLOSING_ORDER_JOB_ID)(run, context)
+
+        def publish(context, parent, payload, evidence):
+            try:
+                return self._lock(context, parent, payload, evidence, now=clock())
+            except (InventoryInsufficientError, InventoryAuthorityError, InventoryConflictError) as exc:
+                # _lock has already rolled back. Preserve which qualified batch
+                # was read, including when a retry reused the first import.
+                return AutomationRunOutcome(
+                    AutomationRunStatus.FAILED,
+                    error_code=("CLOSING_INVENTORY_INSUFFICIENT" if isinstance(exc, InventoryInsufficientError)
+                                else "CLOSING_INVENTORY_BLOCKED"),
+                    event_payload={"observation_batch_id": evidence["observation_batch_id"]},
+                )
 
         def read(run, context):
             links = self.automation.list_links(child_run_id=run.run_id)
@@ -318,7 +369,7 @@ class DailyClosingService:
                         except (ValueError, TypeError, KeyError):
                             pass
                         else:
-                            return self._lock(context, parent, payload, evidence, now=clock())
+                            return publish(context, parent, payload, evidence)
             with closing(self.runtime.connect_read()) as connection:
                 exists = connection.execute("SELECT 1 FROM order_observation_batches WHERE observation_batch_id=?", (batch_id,)).fetchone()
             if not exists:
@@ -344,7 +395,7 @@ class DailyClosingService:
                 evidence = self.qualified_batch(batch_id, target=target)
             except (ValueError, TypeError, KeyError):
                 return AutomationRunOutcome(AutomationRunStatus.FAILED, error_code="CLOSING_SOURCE_INCOMPLETE")
-            return self._lock(context, parent, payload, evidence, now=clock())
+            return publish(context, parent, payload, evidence)
 
         return dispatch, read
 
@@ -443,6 +494,84 @@ class DailyClosingService:
         return AutomationRunOutcome(AutomationRunStatus.SUCCESS, output_manifest_sha256=evidence["content_sha256"],
                                     event_payload={**evidence, "inventory_alert_errors": alert_errors} if alert_errors else evidence)
 
+    def closing_result(self, parent, payload, work):
+        """Use the bound target and evidence, never the parent's dispatch success."""
+        target = date.fromisoformat(payload["target_trade_date"])
+        child = work if work.run_id != parent.run_id else None
+        lock = next((e.payload for e in self.automation.list_events(parent.run_id)
+                     if e.event_type == LOCKED and e.payload["target_trade_date"] == target.isoformat()), None)
+        result = ClosingResult(target, parent.run_status.value, child.run_status.value if child else None,
+                               None, "未记账", lock is not None)
+        if not lock and work.run_status in ACTIVE:
+            return result
+        if not lock and work.run_status == AutomationRunStatus.SKIPPED:
+            return replace(result, read_result="skipped")
+        if child is None:
+            return replace(result, read_result="read_failed")
+
+        # A second attempt can publish the first attempt's immutable batch.
+        finish = next((e.payload for e in self.automation.list_events(child.run_id)
+                       if e.event_type == "RUN_FINISHED"), {})
+        batch_id = (lock or finish).get("observation_batch_id") or "CLOSING-ORDER-" + child.run_id
+        try:
+            evidence = self.qualified_batch(batch_id, target=target)
+        except (ValueError, TypeError, KeyError):
+            return replace(result, read_result="read_failed", inventory_result="需核对" if lock else "未记账")
+
+        with closing(self.runtime.connect_read()) as connection:
+            first = first_inventory_closing_date(connection)
+            count, delta = connection.execute(
+                "SELECT COUNT(*), COALESCE(SUM(inventory_delta),0) FROM inventory_transactions "
+                "WHERE source_type='DAILY_CLOSING_ORDERS' AND source_ref_id=? "
+                "AND platform_name=? AND platform_trade_date=?",
+                (batch_id, parent.platform_name, target.isoformat()),
+            ).fetchone()
+        if count:
+            inventory = f"该批次已记账 {count} 笔，净变动 {delta:+d}"
+        elif child.error_code == "CLOSING_INVENTORY_INSUFFICIENT":
+            inventory = "余额不足或缺失，未记账"
+        elif first is None or target < first:
+            inventory = "未到扣减生效日"
+        elif lock and not evidence["quantity"]:
+            inventory = "无变动流水"
+        else:
+            inventory = "未见记账流水，需核对"
+        return replace(result, batch_id=batch_id, inventory_result=inventory,
+                       read_result="orders_found" if evidence["order_count"] else "zero_orders_complete")
+
+    def scan_summary(self, run):
+        """Return the business date and joint status for the operations dashboard."""
+        if run.job_id == CLOSING_ORDER_JOB_ID:
+            links = [link for link in self.automation.list_links(child_run_id=run.run_id)
+                     if link.relation_type == "ORDER_SCAN_CHILD"]
+            if len(links) != 1:
+                return None
+            run = self.automation.get_run(links[0].parent_run_id)
+        if run is None or run.job_type != FULL_MARKET_SCAN:
+            return None
+        if run.job_id == CLOSING_JOB_ID:
+            payload = next((e.payload for e in self.automation.list_events(run.run_id) if e.event_type == REQUEST), None)
+            if not payload or not payload.get("target_trade_date"):
+                return run.platform_trade_date, "日结请求缺失，需核对", "PARTIAL"
+            work = self._work(run)
+            result = self.closing_result(run, payload, work)
+            status = work.run_status.value
+            if status == "SUCCESS" and (not result.locked or result.read_result == "read_failed"):
+                status = "PARTIAL"
+            return result.target_trade_date, result.summary, status
+
+        # A listing or cumulative read is not a frozen order batch.
+        children = [self.automation.get_run(link.child_run_id) for link in
+                    self.automation.list_links(parent_run_id=run.run_id)
+                    if link.relation_type in {"ORDER_SCAN_CHILD", "LISTING_STATUS_CHILD"}]
+        statuses = {AutomationRunStatus.SUCCESS: "读取完成", AutomationRunStatus.FAILED: "读取失败",
+                    AutomationRunStatus.SKIPPED: "计划跳过", AutomationRunStatus.PARTIAL: "读取不完整"}
+        detail = "、".join(statuses.get(child.run_status, child.run_status.value) for child in children)
+        status = run.run_status.value
+        if status == "SUCCESS" and (not children or any(child.run_status != AutomationRunStatus.SUCCESS for child in children)):
+            status = "PARTIAL"
+        return run.platform_trade_date, f"父调度 {run.run_status.value} · 子采集 {detail or '暂无回执'}", status
+
     def view(self, target):
         history = self.history(target)
         runs = tuple((run, p, self._work(run)) for run, p in self.requests() if p["target_trade_date"] == target.isoformat())
@@ -462,6 +591,9 @@ class DailyClosingService:
                 zero_refunds = zero_refund_items_from_metadata(metadata)
             except (ValueError, TypeError, KeyError):
                 source_error = "历史来源当前无法通过校验，请管理员维护；不自动重扫。"
-        return {"target": target, "history": history, "runs": runs, "active": active, "reviews": reviews,
+        return {"target": target, "history": history, "runs": runs,
+                "trading_status": trading_status(MAYI_HUATUAN_PLATFORM, target),
+                "results": {parent.run_id: self.closing_result(parent, payload, work)
+                            for parent, payload, work in runs}, "active": active, "reviews": reviews,
                 "snapshot": snapshot, "zero_refund_items": zero_refunds, "source_error": source_error, "host_paused": self.host_paused(),
                 "auto_enabled": self.automation.get_job(CLOSING_JOB_ID).enabled}
