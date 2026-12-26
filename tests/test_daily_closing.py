@@ -119,6 +119,118 @@ def cycle(tmp_path):
     return runtime, repo, service, DailyClosingService(runtime), reader, state, run
 
 
+def _window(monkeypatch, status, start=DAY, end=DAY):
+    rule = dict(platform_name="蚂蚁花团供应商", start_trade_date=start.isoformat(),
+                end_trade_date=end.isoformat(), status=status)
+    monkeypatch.setenv("PRA_TRADING_WINDOWS", json.dumps([rule]))
+    return rule
+
+
+def test_trade_windows_require_explicit_unambiguous_owner_decision(monkeypatch):
+    from app.services.trading_status import trading_status
+
+    platform = "蚂蚁花团供应商"
+    monkeypatch.delenv("PRA_TRADING_WINDOWS", raising=False)
+    assert trading_status(platform, DAY) == "UNKNOWN"
+    rule = _window(monkeypatch, "CONFIRMED_CLOSED")
+    assert trading_status(platform, DAY) == "CONFIRMED_CLOSED"
+    assert trading_status("锦成", DAY) == trading_status(platform, DAY + timedelta(days=1)) == "UNKNOWN"
+    for invalid in ("bad", "[{}]", json.dumps([rule, dict(rule, status="CONFIRMED_OPEN")]),
+                    json.dumps([dict(rule, end_trade_date="2026-07-30")])):
+        monkeypatch.setenv("PRA_TRADING_WINDOWS", invalid)
+        assert trading_status(platform, DAY) == "UNKNOWN"
+
+
+def test_closed_skips_empty_work_once_without_claiming_zero(cycle, monkeypatch):
+    runtime, _, _, service, reader, _, run = cycle
+    before = _inventory(runtime)
+    _window(monkeypatch, "CONFIRMED_CLOSED", end=DAY + timedelta(days=1))
+    for _ in range(2):
+        assert not run().errors
+    from app.services.uia_listing_runtime import UiaListingHandlers, uia_listing_jobs
+    _, repo, recovery, _, _, _, _ = cycle
+    for job in uia_listing_jobs():
+        repo.upsert_job(job, now=NINETEEN)
+    assert not recovery.run_cycle(reader=reader, mappings_provider=_mappings, clock=lambda: NINETEEN,
+        notification_channel="fake", uia_listing=UiaListingHandlers(runtime, reader, None, None)).errors
+    assert not any(item.job_id in {job.job_id for job in uia_listing_jobs()} for item in repo.list_runs(limit=20))
+    assert reader.history_calls == reader.current_calls == 0
+    model = service.view(DAY)
+    result, = model["results"].values()
+    assert result.parent_status == "SKIPPED" and result.child_status is None
+    assert result.read_result == "skipped" and not result.locked and not result.batch_id
+    assert not model["history"] and not model["reviews"] and _inventory(runtime) == before
+
+
+def test_closed_next_trade_day_does_not_hide_previous_day_closing(cycle, monkeypatch):
+    _, _, _, service, reader, state, run = cycle
+    tomorrow = DAY + timedelta(days=1)
+    _window(monkeypatch, "CONFIRMED_CLOSED", tomorrow, tomorrow)
+    state["now"] = NINETEEN - timedelta(hours=1)
+    run()
+    state["now"] = NINETEEN
+    run()
+    assert reader.current_calls == 0 and reader.history_calls == 1
+    result, = service.view(DAY)["results"].values()
+    assert result.target_trade_date == DAY and result.read_result == "orders_found" and result.locked
+    assert not service.history(tomorrow)
+
+
+def test_open_without_wechat_keeps_failed_child_visible_and_preserves_review(cycle, monkeypatch):
+    from app.adapters.mayi_huatuan_uia import UiaReadError
+    from app.operations_web.closing import render_closing
+    from app.operations_web.queries import OperationsQueryService
+
+    runtime, _, _, service, reader, state, run = cycle
+    _window(monkeypatch, "CONFIRMED_OPEN", end=DAY + timedelta(days=1))
+
+    def unavailable(request):
+        raise UiaReadError("UIA_READER_PORT_FAILED")
+
+    monkeypatch.setattr(reader, "read_orders_read_only", unavailable)
+    monkeypatch.setattr(reader, "read_current_trade_day_sales_read_only", unavailable)
+    run()
+    run()
+    model = service.view(DAY)
+    assert model["trading_status"] == "CONFIRMED_OPEN"
+    assert len(model["results"]) == 2 and not model["history"]
+    for result in model["results"].values():
+        assert (result.parent_status, result.child_status, result.read_result) == ("SUCCESS", "FAILED", "read_failed")
+        assert not result.locked
+    assert "读取失败" in render_closing(model, csrf_token="test", can_maintain=False)
+    base = runtime.db_path.parent
+    paths = OperationsWebPaths(runtime.db_path, base / "products.xlsx", base / "price.xlsx",
+                               base / "listing.xlsx", base / "queue")
+    query = OperationsQueryService(runtime, paths, now_provider=lambda: state["now"])
+    rows = query._run_table(page=1, page_size=20).rows
+    assert any(row[2] == DAY.isoformat() and "SUCCESS" in row[3] and "读取失败" in row[3] for row in rows)
+    for parent, _, _ in model["runs"]:
+        detail = query._run_detail(parent.run_id)
+        assert detail.state.state.value == "failed" and "读取失败" in detail.state.title
+    review, = model["reviews"]
+    _window(monkeypatch, "CONFIRMED_CLOSED", end=DAY + timedelta(days=1))
+    run()
+    after = service.view(DAY)
+    assert after["reviews"] == (review,) and after["results"] == model["results"]
+
+
+def test_only_complete_trusted_empty_is_zero(cycle, monkeypatch):
+    from app.adapters.mayi_huatuan_order import MayiHuatuanOrderPageCapture
+
+    runtime, _, _, service, reader, _, run = cycle
+    before = _inventory(runtime)
+    _window(monkeypatch, "CONFIRMED_OPEN")
+    monkeypatch.setattr(reader, "read_orders_read_only", lambda request:
+                        MayiHuatuanOrderPageCapture(DAY, NINETEEN, NINETEEN, True, True, False, True, 1))
+    run()
+    run()
+    model = service.view(DAY)
+    result, = model["results"].values()
+    assert result.read_result == "zero_orders_complete" and result.locked
+    assert len(model["history"]) == 1 and model["history"][0]["quantity"] == 0
+    assert not model["reviews"] and _inventory(runtime) == before
+
+
 @pytest.mark.parametrize("refund_only", [False, True])
 def test_closing_retains_zero_refunds_in_hashed_source_and_rejects_tampering(cycle, refund_only, monkeypatch):
     from decimal import Decimal
@@ -176,7 +288,8 @@ def test_closing_retains_zero_refunds_in_hashed_source_and_rejects_tampering(cyc
         closing_service.qualified_batch(batch_id, target=DAY)
 
 
-def test_activated_closing_posts_once_and_corrects_the_same_sku_baseline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("starting_stock", [0, 15])
+def test_activated_closing_posts_once_and_corrects_the_same_sku_baseline(tmp_path, monkeypatch, starting_stock):
     from app.adapters.mayi_huatuan_order import MAYI_HUATUAN_PLATFORM, MayiHuatuanOrderPageCapture, MayiHuatuanOrderPageRow
     from app.repositories.automation_repository import AutomationRepository
     from app.repositories.inventory_repository import InventoryRepository
@@ -202,7 +315,7 @@ def test_activated_closing_posts_once_and_corrects_the_same_sku_baseline(tmp_pat
         platform_name=MAYI_HUATUAN_PLATFORM, platform_trade_date=DAY - timedelta(days=1),
         observed_at=now - timedelta(minutes=1))
     InventoryApplicationService(runtime, clock=lambda: now).bootstrap(
-        [replace(product, current_stock=15)], snapshot_sha256="sha256:" + "a" * 64,
+        [replace(product, current_stock=starting_stock)], snapshot_sha256="sha256:" + "a" * 64,
         runtime_snapshot_sha256=sqlite_logical_snapshot_sha256(runtime), cutover_order_observation_batch_id=batch,
         actor="owner", idempotency_key="stock-bootstrap", freeze_validator=lambda: True)
     assert activate(runtime, now=now, actor="owner")["first_stock_trade_date"] == DAY.isoformat()
@@ -230,8 +343,26 @@ def test_activated_closing_posts_once_and_corrects_the_same_sku_baseline(tmp_pat
 
     service = DailyClosingService(runtime)
     service.tick(now=now, notification_channel="fake")
+    if starting_stock == 0:
+        for _ in range(2):
+            assert process() == 0
+            service.tick(now=now, notification_channel="fake")
+        model = service.view(DAY)
+        assert not model["history"] and len(model["reviews"]) == 1
+        results = list(model["results"].values())
+        assert len(results) == 2 and results[0].batch_id == results[1].batch_id
+        for result in results:
+            assert result.read_result == "orders_found" and not result.locked
+            assert "余额不足" in result.inventory_result
+        with closing(runtime.connect_read()) as c:
+            assert not c.execute("SELECT 1 FROM inventory_transactions "
+                                 "WHERE source_type='DAILY_CLOSING_ORDERS'").fetchone()
+        return
     assert process() == 10
     assert process() == 10
+    result, = service.view(DAY)["results"].values()
+    assert result.read_result == "orders_found" and result.locked and "-5" in result.inventory_result
+    assert len(service.history(DAY)) == 1
     for quantity, expected in [(3, 12), (0, 15), (16, 15)]:
         now += timedelta(minutes=1)
         service.request_maintenance(Principal("owner", frozenset({"SYSTEM_ADMIN"})),
@@ -296,6 +427,7 @@ def test_partial_frozen_source_is_never_locked_as_zero(cycle):
     assert reader.history_calls == 2
     assert service.history(DAY) == ()
     assert len(service.view(DAY)["reviews"]) == 1
+    assert all(item.read_result == "read_failed" for item in service.view(DAY)["results"].values())
 
 
 def test_lost_ack_recovers_committed_source_without_rescan(cycle):

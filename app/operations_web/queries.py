@@ -70,6 +70,8 @@ from app.services.automation_configuration import CONFIGURABLE_JOB_TYPES
 from app.services.operational_time import OperationalTimeContext, OperationalTimeService
 from app.services.current_sales import CurrentSalesQueryService, CurrentSalesState, CurrentSalesView
 from app.services.current_sales_recovery import CurrentSalesRecoveryService, RECOVERY_JOB_ID, ORDER_JOB_ID
+from app.services.daily_closing import DailyClosingService
+from app.services.trading_status import TradingStatus, trading_status
 from app.services.authoritative_inventory import InventoryProvider
 from app.services.runtime_master_data import RuntimeMasterDataProvider
 from app.services.notification_outbox import (
@@ -772,6 +774,12 @@ class OperationsQueryService:
             now = self._now()
             current = service.current(now=now)
             health = service.health(current, now=now)
+            status = trading_status(current.scope.platform_name, current.scope.platform_trade_date)
+            if status == TradingStatus.CONFIRMED_CLOSED:
+                return CurrentSalesRecoveryControlReadModel(
+                    state=StateReadModel(ReadState.READY, status.label, "当日采集计划跳过，未代表零成交。"),
+                    trade_date=current.scope.platform_trade_date.isoformat(),
+                )
             can_request = job.enabled and health.level in {"S3", "S4"} and (
                 not health.recovery_run_id or health.owner == "Human"
             )
@@ -780,7 +788,7 @@ class OperationsQueryService:
                 detail += "；恢复方案已停用，请管理员检查宿主配置。"
             return CurrentSalesRecoveryControlReadModel(
                 state=StateReadModel(ReadState.READY if health.level == "S0" else ReadState.INCOMPLETE,
-                                     f"观察健康 {health.level}", detail),
+                                     f"{status.label} · 观察健康 {health.level}", detail),
                 trade_date=current.scope.platform_trade_date.isoformat(),
                 previous_run_id=health.recovery_run_id, can_request=can_request,
             )
@@ -1498,6 +1506,11 @@ class OperationsQueryService:
             state=_rows_state(rows, "当前没有复核事项"),
         )
 
+    def _run_summary(self, run):
+        return DailyClosingService(self.runtime).scan_summary(run) or (
+            run.platform_trade_date, _automation_status_label(run.run_status.value), run.run_status.value
+        )
+
     def _run_table(self, *, page: int, page_size: int = DEFAULT_PAGE_SIZE) -> TableReadModel:
         try:
             values = self.automation.list_runs(
@@ -1511,11 +1524,12 @@ class OperationsQueryService:
             (
                 _automation_job_label(item.job_type),
                 item.platform_name,
-                item.platform_trade_date.isoformat(),
-                _automation_status_label(item.run_status.value),
+                target.isoformat(),
+                summary,
                 _datetime(item.scheduled_for),
             )
             for item in visible
+            for target, summary, _ in (self._run_summary(item),)
         )
         urls = tuple(
             f"/database/run/{quote(item.run_id, safe='')}?source=project&dataset=runs"
@@ -1811,10 +1825,11 @@ class OperationsQueryService:
                 (
                     item.updated_at or item.scheduled_for,
                     _automation_job_label(item.job_type),
-                    _automation_status_label(item.run_status.value),
+                    summary,
                 )
                 for item in runs
-                if item.platform_trade_date == trade_date
+                for target, summary, _ in (self._run_summary(item),)
+                if target == trade_date
             )
         except Exception:
             pass
@@ -2073,19 +2088,23 @@ class OperationsQueryService:
         item = self.automation.get_run(run_id)
         if item is None:
             return None
-        status = _automation_status_label(item.run_status.value)
+        joint = DailyClosingService(self.runtime).scan_summary(item)
+        target, status, outcome = joint or (
+            item.platform_trade_date, _automation_status_label(item.run_status.value), item.run_status.value
+        )
+        detail = status if joint else _automation_result_detail(item.run_status.value)
         return DetailReadModel(
             title="自动化运行详情",
             subtitle=_automation_job_label(item.job_type),
-            state=StateReadModel(_run_state(item.run_status.value), status, _automation_result_detail(item.run_status.value)),
+            state=StateReadModel(_run_state(outcome), status, detail),
             fields=(
                 DetailFieldReadModel("平台", item.platform_name),
-                DetailFieldReadModel("交易日", item.platform_trade_date.isoformat()),
+                DetailFieldReadModel("交易日", target.isoformat()),
                 DetailFieldReadModel("卖家作业日", item.seller_operation_date.isoformat()),
                 DetailFieldReadModel("计划时间", _datetime(item.scheduled_for)),
                 DetailFieldReadModel("开始时间", _datetime(item.started_at)),
                 DetailFieldReadModel("完成时间", _datetime(item.finished_at)),
-                DetailFieldReadModel("结果", _automation_result_detail(item.run_status.value)),
+                DetailFieldReadModel("结果", detail),
             ),
         )
 

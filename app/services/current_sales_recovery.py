@@ -46,6 +46,7 @@ from app.services.current_sales_observation import (
     import_current_sales_capture,
 )
 from app.services.operational_time import OperationalTimeService
+from app.services.trading_status import TradingStatus, trading_status
 from app.services.order_scan_automation import (
     FullMarketScanOrderDispatchHandler,
 )
@@ -353,6 +354,8 @@ class CurrentSalesRecoveryService:
             and state.scope.platform_trade_date != expected_trade_date
         ):
             raise ValueError("recovery page trade date is no longer current")
+        if trading_status(MAYI_HUATUAN_PLATFORM, state.scope.platform_trade_date) == TradingStatus.CONFIRMED_CLOSED:
+            return None
         if not requested_by.strip() or len(requested_by) > 200:
             raise ValueError("recovery requester is required")
         baseline = _baseline_key(state)
@@ -460,7 +463,9 @@ class CurrentSalesRecoveryService:
         """
         job = self.configured_job()
         state = self.current(now=now)
-        if not job.enabled:
+        if not job.enabled or trading_status(
+            MAYI_HUATUAN_PLATFORM, state.scope.platform_trade_date
+        ) == TradingStatus.CONFIRMED_CLOSED:
             return None
         baseline = _baseline_key(state)
         key = "current-sales-observation:" + baseline
@@ -527,12 +532,21 @@ class CurrentSalesRecoveryService:
                 # The regular Light Scan imports the same complete cumulative
                 # source. Recovery still handles missing/failed observations.
                 regular_observation = False
-        if regular_observation:
-            self.request_observation(now=clock(), resume_transient=uia_listing is not None)
-        self.request(now=clock())
-        notification_errors = self._sync_health_safely(
-            now=clock(), channel=notification_channel
+        operational_time = OperationalTimeService(
+            policies=self.automation.load_operational_time_policies()
         )
+        cycle_at = clock()
+        current_day = operational_time.classify(cycle_at).platform_trade_date
+        closed = trading_status(MAYI_HUATUAN_PLATFORM, current_day) == TradingStatus.CONFIRMED_CLOSED
+        notification_errors = ()
+        if not closed:
+            if regular_observation:
+                self.request_observation(now=cycle_at, resume_transient=uia_listing is not None)
+            self.request(now=cycle_at)
+            notification_errors = self._sync_health_safely(
+                now=cycle_at, channel=notification_channel
+            )
+        # Closing has its own target date. Never suspend historical work with today's scans.
         from app.services.daily_closing import DailyClosingService, CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID
         closing_service = DailyClosingService(self.runtime)
         closing_enabled = closing_service.configured()
@@ -544,9 +558,7 @@ class CurrentSalesRecoveryService:
                 blocked_reason="CURRENT_SALES_RECOVERY_PAUSED",
                 errors=notification_errors,
             )
-        operational_time = OperationalTimeService(
-            policies=self.automation.load_operational_time_policies()
-        )
+
         def read_order(run, context):
             # A queued run crossing cutoff cannot claim to recover today's facts.
             if (
@@ -627,7 +639,9 @@ class CurrentSalesRecoveryService:
 
             handlers[FULL_MARKET_SCAN] = dispatch
             handlers.update(uia_listing.handlers())
-        selected_jobs = {item.job_id for item in current_sales_recovery_jobs(enabled=True)}
+        selected_jobs = set() if closed else {
+            item.job_id for item in current_sales_recovery_jobs(enabled=True)
+        }
         if closing_enabled:
             selected_jobs.update((CLOSING_JOB_ID, CLOSING_ORDER_JOB_ID))
             from app.services.daily_closing import REVIEW_MAINTENANCE_JOB, first_inventory_closing_date
@@ -637,7 +651,7 @@ class CurrentSalesRecoveryService:
                 if first_inventory_closing_date(connection):
                     selected_jobs.add(REVIEW_MAINTENANCE_JOB)
                     handlers[REVIEW_TIMEOUT_MAINTENANCE] = ReviewTimeoutAutomationHandler(self.runtime)
-        if uia_listing is not None:
+        if uia_listing is not None and not closed:
             from app.services.uia_listing_runtime import uia_listing_jobs
             selected_jobs.update(item.job_id for item in uia_listing_jobs())
         cycle = AutomationService(
@@ -652,9 +666,10 @@ class CurrentSalesRecoveryService:
         ).run_cycle()
         if should_stop is not None and should_stop():
             return replace(cycle, blocked_reason="STOP_REQUEST", errors=cycle.errors + notification_errors)
-        notification_errors += self._sync_health_safely(
-            now=clock(), channel=notification_channel
-        )
+        if not closed:
+            notification_errors += self._sync_health_safely(
+                now=clock(), channel=notification_channel
+            )
         if closing_enabled:
             notification_errors += closing_service.tick(now=clock(), notification_channel=notification_channel)
         return replace(
